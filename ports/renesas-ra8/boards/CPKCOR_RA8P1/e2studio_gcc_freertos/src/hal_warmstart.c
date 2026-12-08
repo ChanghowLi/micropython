@@ -5,6 +5,16 @@
 */
 
 #include "hal_data.h"
+#include "modmachine.h"
+#include "FreeRTOS.h"
+#include "portable.h"
+
+#define SRAM_HEAP_SIZE  (32U * 1024U)
+#define SDRAM_HEAP_SIZE (16U * 1024U * 1024U)
+
+static uint8_t s_sram_heap[SRAM_HEAP_SIZE] __attribute__((aligned(32)));
+static uint8_t s_sdram_heap[SDRAM_HEAP_SIZE]
+    __attribute__((section(".sdram_noinit_nocache"), aligned(64)));
 
 FSP_CPP_HEADER
 void R_BSP_WarmStart(bsp_warm_start_event_t event);
@@ -21,6 +31,19 @@ void R_BSP_WarmStart (bsp_warm_start_event_t event)
 {
     if (BSP_WARM_START_RESET == event)
     {
+        machine_reset_flags.rstsr0 = R_SYSTEM->RSTSR0;
+        machine_reset_flags.rstsr1 = R_SYSTEM->RSTSR1;
+        machine_reset_flags.rstsr2 = R_SYSTEM->RSTSR2;
+        machine_reset_flags.rstsr3 = R_SYSTEM->RSTSR3;
+        
+        /* Clear reset-source flags after saving them. */
+         R_SYSTEM->RSTSR0 = 0U;
+         R_SYSTEM->RSTSR1 = 0U;
+         R_SYSTEM->RSTSR3 = 0U;
+
+        /* Mark subsequent resets as warm starts. */
+        R_SYSTEM->RSTSR2_b.CWSF = 1U;
+
 #if BSP_FEATURE_FLASH_LP_VERSION != 0
 
         /* Enable reading from data flash. */
@@ -50,6 +73,13 @@ void R_BSP_WarmStart (bsp_warm_start_event_t event)
 
         /* Setup SDRAM and initialize it. Must configure pins first. */
         R_BSP_SdramInit(true);
+
+        const HeapRegion_t heap_regions[] = {
+            { s_sram_heap, sizeof(s_sram_heap) },
+            { s_sdram_heap, sizeof(s_sdram_heap) },
+            { NULL, 0 }
+        };
+        vPortDefineHeapRegions(heap_regions);
 #endif
     }
 }

@@ -1,13 +1,24 @@
+#include <stdbool.h>
 #include <stdio.h>
 
 #include "console.h"
+#include "modmachine.h"
+#include "mram_dev.h"
+#include "nor_flash.h"
+#include "nor_flash_dev.h"
 #include "repl_thread.h"
+#include "rtc.h"
+#include "sd.h"
+#include "lcd_board.h"
+#include "camera_board.h"
 #include "perf_counter/perf_counter.h"
 #include "SEGGER_RTT/SEGGER_RTT.h"
+#include "test/test.h"
 #include "utils/log.h"
 
 #include "py/builtin.h"
 #include "py/compile.h"
+#include "py/mphal.h"
 #include "py/runtime.h"
 #include "py/repl.h"
 #include "py/gc.h"
@@ -18,11 +29,38 @@
 
 #define TAG __FUNCTION__
 
-static char s_head[MICROPY_HEAP_SIZE];
+/* Manual preview by default: `import camera; camera.start()` from REPL.
+ * Set to 1 only when automatic camera startup is specifically desired. */
+#ifndef CAMERA_PREVIEW_AUTOSTART
+#define CAMERA_PREVIEW_AUTOSTART 0
+#endif
+
+/* Keep the original board-camera startup test available but disabled:
+ * it contains an infinite preview loop and would block the REPL. */
+#ifndef CAMERA_PREVIEW_RUN_LEGACY_TEST
+#define CAMERA_PREVIEW_RUN_LEGACY_TEST 0
+#endif
+#ifndef CAMERA_MIPI_C_STARTUP_TEST
+#define CAMERA_MIPI_C_STARTUP_TEST 0
+#endif
+
+/* Keep successful boot quiet; retain all failure messages and the REPL.
+ * Set to 1 when the boot addresses/mount messages are needed for debugging. */
+#ifndef MPY_BOOT_VERBOSE
+#define MPY_BOOT_VERBOSE 0
+#endif
+
+static bool s_load_script_failed = false;
+static char s_mp_heap[MICROPY_HEAP_SIZE];
+
+static int load_auto_exec_script(void);
 
 void repl_thread_entry(void *pvParameters)
 {
-    int ret;
+    bool mram_mounted;
+    bool nor_flash_mounted;
+    int result;
+    uint32_t nor_flash_result;
 
     FSP_PARAMETER_NOT_USED(pvParameters);
 
@@ -31,23 +69,132 @@ void repl_thread_entry(void *pvParameters)
     SEGGER_RTT_Init();
 #endif
     CONSOLE_Init();
+    LOG_Reset();
 
+    /* Clean screen */
+    puts("\x1b[2J\x1b[H");
+    puts("\x1B[0m");
+
+#if MPY_BOOT_VERBOSE
     LOG_I("MicroPython", "Starting MicroPython on CPKCOR-RA8P1...");
+#if LOG_CFG_EN_SEGGER_RTT
+    printf("_SEGGER_RTT address: 0x%p\r\n", &_SEGGER_RTT);
+#endif
+#endif
+    RTC_Init();
+    R_RSIP_Open(g_rsip.p_ctrl, g_rsip.p_cfg);
+    R_MRAM_Open(g_mram0.p_ctrl, g_mram0.p_cfg);
+    nor_flash_result = NorFlash_Init();
+    if (nor_flash_result != 0) {
+        printf("MPY: NOR flash initialization failed (0x%08lX).\r\n", nor_flash_result);
+        printf("Maybe your board using W35N01JW, we not support it yet. /flash will not be mount.\r\n");
+    }
+
+    /* WARN: This test will erase whole chip. Don't enable it unless there's some problems */
+#if TEST_EN_NOR_FLASH
+    if (nor_flash_result == 0) {
+        TestNorFlash(NORFLASH_MAP_START_ADDR, NORFLASH_SIZE);
+    }
+#endif
+
+    /* WARN: This test will erase /mram. Don't enable it unless there's some problems */
+#if TEST_EN_MRAM
+    TestMRAM(0x020F0000, 0x10000);
+#endif
+
+    /* WARN: This test overwrites the whole external AT24C02 EEPROM. */
+#if TEST_EN_I2C
+    TestI2C();
+#endif
+
+    /* WARN: This test will erase SD Card file system info. Don't enable it unless there's some problems */
+#if TEST_EN_SD
+    SD_Init();
+    R_BSP_SoftwareDelay(500, BSP_DELAY_UNITS_MILLISECONDS);
+    if (SD_IsInsert() == 0) {
+    	printf("Wait SD Card insert");
+    	R_BSP_SoftwareDelay(1, BSP_DELAY_UNITS_SECONDS);
+    	while (SD_IsInsert() == 0) {
+    		printf(".");
+    		R_BSP_SoftwareDelay(1, BSP_DELAY_UNITS_SECONDS);
+    	}
+    }
+    printf("\r\nDetect SD Card insert\r\n");
+    SD_InitMedia();
+    TestSD();
+#endif
+
+#if TEST_EN_LCD
+    LCD_DeviceType *lcd = LCD_BoardInitialize(LCD_STARTUP_MODE);
+    if (lcd != NULL && LCD_STARTUP_MODE != LCD_STARTUP_TFP410) {
+        TestLCD(lcd);
+    }
+#endif
+
+#if CAMERA_MIPI_C_STARTUP_TEST && TEST_EN_CAMERA
+    TestCameraMIPIOriginal();
+#elif CAMERA_PREVIEW_AUTOSTART
+    if (!CameraPreview_Start()) {
+        printf("CAMERA_TASK: task creation failed; continuing to MicroPython REPL\r\n");
+    }
+#elif CAMERA_PREVIEW_RUN_LEGACY_TEST && TEST_EN_CAMERA
+    TestCameraStartup();
+#endif
 
 soft_reset:
     /* 必须小于 FreeRTOS 分配的栈大小，当前：0x4000 */
     mp_cstack_init_with_sp_here(0x3000);
 
 #if MICROPY_ENABLE_GC
-    gc_init(s_head, s_head + sizeof(s_head));
+    gc_init(s_mp_heap, s_mp_heap + sizeof(s_mp_heap));
 #endif
     mp_init();
+    machine_init();
+
+    nor_flash_mounted = false;
+    if (nor_flash_result == 0) {
+        result = NorFlashDev_Mount();
+        if (result == 0) {
+            nor_flash_mounted = true;
+#if MPY_BOOT_VERBOSE
+            printf("MPY: NOR LittleFS mounted at /flash.\r\n");
+#endif
+        }
+        else {
+            printf("MPY: failed to mount NOR LittleFS at /flash (error %d).\r\n", result);
+        }
+    }
+
+    result = MRAM_DEV_Mount();
+    if (result == 0) {
+        mram_mounted = true;
+#if MPY_BOOT_VERBOSE
+        printf("MRAM LittleFS mounted at /mram\r\n");
+#endif
+    }
+    else {
+        mram_mounted = false;
+        printf("MRAM LittleFS mounted failed: %d\r\n", result);
+    }
 
 #if MICROPY_ENABLE_COMPILER
+    if (mram_mounted) {
+        if (s_load_script_failed) {
+            s_load_script_failed = false;
+            printf("Auto skip loading script due to previous error\r\n");
+        }
+        else {
+            result = load_auto_exec_script();
+            if (result) {
+                goto handle_auto_exec_err;
+            }
+        }
+    }
+
     while (1) {
         if (pyexec_mode_kind == PYEXEC_MODE_RAW_REPL) {
-            ret = pyexec_raw_repl();
-            switch (ret) {
+            result = pyexec_raw_repl();
+            switch (result) {
             case 0:
                 LOG_I(TAG, "Raw REPL normal exit, change to Friendly REPL");
                 break;
@@ -55,13 +202,13 @@ soft_reset:
                 LOG_W(TAG, "Raw REPL forced exit");
                 break;
             default:
-                LOG_W(TAG, "Raw REPL unexpect exit, code: 0x%X", ret);
+                LOG_W(TAG, "Raw REPL unexpect exit, code: 0x%X", result);
                 break;
             }
         }
         else {
-            ret = pyexec_friendly_repl();
-            switch (ret) {
+            result = pyexec_friendly_repl();
+            switch (result) {
             case 0:
                 LOG_I(TAG, "Friendly REPL normal exit, change to Raw REPL");
                 break;
@@ -69,12 +216,12 @@ soft_reset:
                 LOG_W(TAG, "Friendly REPL forced exit");
                 break;
             default:
-                LOG_W(TAG, "Friendly REPL unexpect exit, code: 0x%X", ret);
+                LOG_W(TAG, "Friendly REPL unexpect exit, code: 0x%X", result);
                 break;
             }
         }
         
-        if (ret != 0) {
+        if (result != 0) {
             break;
         }
     }
@@ -82,10 +229,35 @@ soft_reset:
     pyexec_frozen_module("frozentest.py", false);
 #endif
 
+handle_auto_exec_err:
     mp_printf(&mp_plat_print, "MPY: soft reboot\n");
+    if (nor_flash_mounted) {
+        result = NorFlashDev_Unmount();
+        if (result != 0) {
+            printf("MPY: failed to unmount NOR LittleFS at /flash (error %d).\r\n", result);
+        }
+    }
+    if (mram_mounted) {
+        result = MRAM_DEV_Unmount();
+        if (result) {
+            printf("MRAM unmount failed: %d\r\n", result);
+        }
+    }
     mp_deinit();
+    machine_deinit();
     LOG_W(TAG, "Soft reset");
     goto soft_reset;
+}
+
+/* FSP initial callbacks; the LCD driver installs its callbacks during initialization. */
+void GLCDC_Callback(display_callback_args_t *p_args)
+{
+    FSP_PARAMETER_NOT_USED(p_args);
+}
+
+void MIPI_DSI_Callback(mipi_dsi_callback_args_t *p_args)
+{
+    FSP_PARAMETER_NOT_USED(p_args);
 }
 
 #if LOG_CFG_EN_TIMESTAMP
@@ -161,3 +333,24 @@ void gc_collect(void)
     gc_collect_end();
 }
 #endif
+
+static int load_auto_exec_script(void)
+{
+    int result = pyexec_file_if_exists("/mram/boot.py");
+    if (result & PYEXEC_FORCED_EXIT) {
+        s_load_script_failed = true;
+        return result;
+    }
+
+    if ((result != 0) && (pyexec_mode_kind == PYEXEC_MODE_FRIENDLY_REPL)) {
+        result = pyexec_file_if_exists("/mram/main.py");
+        if (result & PYEXEC_FORCED_EXIT) {
+            s_load_script_failed = true;
+            return result;
+        }
+    }
+
+    s_load_script_failed = false;
+
+    return 0;
+}

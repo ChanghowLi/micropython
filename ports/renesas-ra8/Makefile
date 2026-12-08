@@ -31,10 +31,17 @@ endif
 
 # ---- Board selection ----
 BOARD ?= CPKCOR_RA8P1
+BOARD_DIR = boards/$(BOARD)
 BUILD = build-$(BOARD)
 
 # Include board-specific build settings
 include boards/$(BOARD)/mpconfigboard.mk
+
+# Generated Pin files
+GEN_PINS_HDR = $(HEADER_BUILD)/pins.h
+GEN_PINS_SRC = $(FSP_PROJECT_DIR)/src/pins_$(BOARD).c
+MAKE_PINS = boards/make-pins.py
+MAKE_PINS_DEPS = $(BOARD_AF) $(MAKE_PINS)
 
 # qstr definitions
 QSTR_DEFS = boards/$(BOARD)/qstrdefsport.h
@@ -55,36 +62,66 @@ else
 FSP_SRC_C := $(shell find $(FSP_SRC_DIRS) -type f -name '*.c' 2>/dev/null)
 endif
 
+# $(GEN_PINS_SRC) will include in $(SRC_QSTR), avoid redundant additions
+# FSP_SRC_C := $(filter-out $(GEN_PINS_SRC),$(FSP_SRC_C))
+
 SRC_C := $(FSP_SRC_C)
 
+# Peripheral source file
+SRC_C += peripheral/camera_board.c
+SRC_C += peripheral/irq.c
+SRC_C += peripheral/i2c.c
+SRC_C += peripheral/lcd_board.c
+SRC_C += peripheral/machine_camera.c
+SRC_C += peripheral/machine_i2c.c
+SRC_C += peripheral/machine_lcd.c
+SRC_C += peripheral/machine_spi.c
+SRC_C += peripheral/pin.c
+SRC_C += peripheral/pin_irq.c
+SRC_C += peripheral/rtc.c
+SRC_C += peripheral/sci.c
+SRC_C += peripheral/sdcard.c
+SRC_C += peripheral/spi.c
+SRC_C += peripheral/uart.c
+SRC_C += peripheral/machine_uart.c
+
 # MicroPython integration sources
+SRC_C += drivers/bus/softspi.c
+SRC_C += extmod/machine_i2c.c
+SRC_C += extmod/machine_mem.c
+SRC_C += extmod/machine_spi.c
+SRC_C += extmod/modbinascii.c
+SRC_C += extmod/modhashlib.c
+SRC_C += extmod/modheapq.c
+SRC_C += extmod/modjson.c
+SRC_C += extmod/modmachine.c
+SRC_C += extmod/modmarshal.c
+SRC_C += extmod/modos.c
+SRC_C += extmod/modplatform.c
+SRC_C += extmod/modrandom.c
+SRC_C += extmod/modre.c
 SRC_C += extmod/modtime.c
 SRC_C += extmod/moductypes.c
-SRC_C += extmod/modjson.c
-SRC_C += extmod/modre.c
-SRC_C += extmod/modbinascii.c
-SRC_C += extmod/modheapq.c
-SRC_C += extmod/modhashlib.c
-SRC_C += extmod/modrandom.c
-SRC_C += extmod/modplatform.c
-SRC_C += extmod/modmarshal.c
-SRC_C += shared/libc/printf.c
-SRC_C += shared/libc/string0.c
-SRC_C += shared/readline/readline.c
-SRC_C += shared/runtime/gchelper_generic.c
-SRC_C += shared/runtime/pyexec.c
-SRC_C += shared/runtime/sys_stdio_mphal.c
-SRC_C += extmod/modos.c
 SRC_C += extmod/modvfs.c
 SRC_C += extmod/vfs.c
-SRC_C += extmod/vfs_reader.c
 SRC_C += extmod/vfs_blockdev.c
 SRC_C += extmod/vfs_fat.c
 SRC_C += extmod/vfs_fat_diskio.c
 SRC_C += extmod/vfs_fat_file.c
+SRC_C += extmod/vfs_lfs.c
+SRC_C += extmod/vfs_reader.c
+SRC_C += lib/littlefs/lfs2_util.c
+SRC_C += lib/littlefs/lfs2.c
 SRC_C += lib/oofatfs/ff.c
 SRC_C += lib/oofatfs/ffunicode.c
 SRC_C += shared/timeutils/timeutils.c
+SRC_C += shared/libc/printf.c
+SRC_C += shared/libc/string0.c
+SRC_C += shared/readline/readline.c
+SRC_C += shared/runtime/gchelper_generic.c
+SRC_C += shared/runtime/mpirq.c
+SRC_C += shared/runtime/pyexec.c
+SRC_C += shared/runtime/sys_stdio_mphal.c
 
 # Assembly sources (GC helper for Thumb-2)
 SRC_O = shared/runtime/gchelper_thumb2.o
@@ -95,24 +132,38 @@ INC += -I$(TOP)
 INC += -I$(BUILD)
 INC += -Iboards/$(BOARD)
 
+# Peripheal dir
+INC += -Iperipheral
+
 # e2 studio includes (in order from the e2 studio build)
-INC += -I$(FSP_PROJECT_DIR)/ra_gen
-INC += -I$(FSP_PROJECT_DIR)/ra_cfg/fsp_cfg/bsp
-INC += -I$(FSP_PROJECT_DIR)/ra_cfg/fsp_cfg
+INC += -I$(FSP_PROJECT_DIR)/Debug
+INC += -I$(FSP_PROJECT_DIR)/ra/arm/CMSIS_6/CMSIS/Core/Include
+INC += -I$(FSP_PROJECT_DIR)/ra/aws/FreeRTOS/FreeRTOS/Source/include
 INC += -I$(FSP_PROJECT_DIR)/ra_cfg/aws
-INC += -I$(FSP_PROJECT_DIR)/src
-INC += -I$(FSP_PROJECT_DIR)/src/utils
+INC += -I$(FSP_PROJECT_DIR)/ra_cfg/driver
+INC += -I$(FSP_PROJECT_DIR)/ra_cfg/fsp_cfg
+INC += -I$(FSP_PROJECT_DIR)/ra_cfg/fsp_cfg/bsp
 INC += -I$(FSP_PROJECT_DIR)/ra/fsp/inc
 INC += -I$(FSP_PROJECT_DIR)/ra/fsp/inc/api
 INC += -I$(FSP_PROJECT_DIR)/ra/fsp/inc/instances
-INC += -I$(FSP_PROJECT_DIR)/ra/fsp/src/rm_freertos_port
 INC += -I$(FSP_PROJECT_DIR)/ra/fsp/src/bsp/cmsis/Device/RENESAS/Include
 INC += -I$(FSP_PROJECT_DIR)/ra/fsp/src/bsp/mcu/all
 INC += -I$(FSP_PROJECT_DIR)/ra/fsp/src/bsp/mcu/ra8p1
-INC += -I$(FSP_PROJECT_DIR)/ra/aws/FreeRTOS/FreeRTOS/Source/include
-INC += -I$(FSP_PROJECT_DIR)/ra/arm/CMSIS_6/CMSIS/Core/Include
-INC += -I$(FSP_PROJECT_DIR)/ra/board/ra8p1_cpkcor
-INC += -I$(FSP_PROJECT_DIR)/Debug
+INC += -I$(FSP_PROJECT_DIR)/ra/fsp/src/r_mipi_csi
+INC += -I$(FSP_PROJECT_DIR)/ra/fsp/src/r_rsip_protected/crypto_procedures_protected/src/rsip/common/inc/api
+INC += -I$(FSP_PROJECT_DIR)/ra/fsp/src/r_rsip_protected/crypto_procedures_protected/src/rsip/common/primitive
+INC += -I$(FSP_PROJECT_DIR)/ra/fsp/src/r_rsip_protected/crypto_procedures_protected/src/rsip/common/private
+INC += -I$(FSP_PROJECT_DIR)/ra/fsp/src/r_rsip_protected/crypto_procedures_protected/src/rsip/common/public
+INC += -I$(FSP_PROJECT_DIR)/ra/fsp/src/r_rsip_protected/crypto_procedures_protected/src/rsip/ra/inc/instances
+INC += -I$(FSP_PROJECT_DIR)/ra/fsp/src/r_rsip_protected/crypto_procedures_protected/src/rsip/ra/primitive/ra_rsip_e50d
+INC += -I$(FSP_PROJECT_DIR)/ra/fsp/src/r_rsip_protected/crypto_procedures_protected/src/rsip/ra/private/ra_rsip_e5xx
+INC += -I$(FSP_PROJECT_DIR)/ra/fsp/src/r_rsip_protected/crypto_procedures_protected/src/rsip/ra/private/ra_rsip_e5xx/lib/common
+INC += -I$(FSP_PROJECT_DIR)/ra/fsp/src/r_rsip_protected/crypto_procedures_protected/src/rsip/ra/private/ra_rsip_e5xx/lib/rsip/ra_rsip_e50d/inc
+INC += -I$(FSP_PROJECT_DIR)/ra/fsp/src/r_rsip_protected/crypto_procedures_protected/src/rsip/ra/private/ra_rsip_e5xx/lib/sb_lib/inc
+INC += -I$(FSP_PROJECT_DIR)/ra/fsp/src/r_vin
+INC += -I$(FSP_PROJECT_DIR)/ra/fsp/src/rm_freertos_port
+INC += -I$(FSP_PROJECT_DIR)/ra_gen
+INC += -I$(FSP_PROJECT_DIR)/src
 
 # ---- Compiler flags ----
 # Match e2 studio settings exactly: cortex-m85+nopacbti
@@ -123,8 +174,9 @@ CFLAGS += $(CFLAGS_CORTEX_M85)
 CFLAGS += -fdata-sections
 CFLAGS += -ffunction-sections
 CFLAGS += -flax-vector-conversions
-CFLAGS += -fno-strict-aliasing
+CFLAGS += -fmessage-length=0
 CFLAGS += -fsigned-char
+CFLAGS += -fno-strict-aliasing
 CFLAGS += --param=min-pagesize=0
 
 # Warning flags: stricter for MicroPython code, relaxed for FSP
@@ -132,6 +184,7 @@ CFLAGS += -Wall
 CFLAGS += -Wdouble-promotion
 CFLAGS += -Wfloat-conversion
 # Suppress these warnings
+CFLAGS += -Wno-double-promotion
 CFLAGS += -Wno-format-truncation
 CFLAGS += -Wno-stringop-overflow
 # These warnings upgrad to errors.
@@ -142,8 +195,12 @@ CFLAGS += -D_RA_CORE=CPU0
 CFLAGS += -D_RA_ORDINAL=1
 CFLAGS += -D_RENESAS_RA_
 CFLAGS += -D__arm__
+# Map the legacy intrinsic spelling to the CMSIS GCC intrinsic.
+CFLAGS += -D__nop=__NOP
 CFLAGS += -D__PERFC_USE_PMU_PORTING__=1
 CFLAGS += -D__PERFC_CFG_DISABLE_DEFAULT_SYSTICK_PORTING__=1
+# This is RTT buffer size, default is 1024, too small
+CFLAGS += -DBUFFER_SIZE_UP=10240
 CFLAGS += -DCONSOLE_RX_BUF_SECTION=\".dtcm_noinit\"
 CFLAGS += -DFFCONF_H=\"lib/oofatfs/ffconf.h\"
 
@@ -158,7 +215,7 @@ CFLAGS += $(INC)
 # CPU flags MUST be passed to linker for correct multilib selection
 LDFLAGS += $(CFLAGS_CORTEX_M85)
 LDFLAGS += -T $(LD_SCRIPT)
-LD_SEARCH_DIRS = $(sort $(FSP_PROJECT_DIR)/Debug $(FSP_PROJECT_DIR)/Debug)
+LD_SEARCH_DIRS = $(sort $(FSP_PROJECT_DIR)/Debug $(FSP_PROJECT_DIR)/script)
 LDFLAGS += $(addprefix -L,$(LD_SEARCH_DIRS))
 LDFLAGS += -Wl,-Map=$@.map -Wl,--cref -Wl,--gc-sections
 LDFLAGS += --specs=nano.specs
@@ -167,20 +224,22 @@ LDFLAGS += --specs=nano.specs
 LIBS = -Wl,--start-group -lgcc -lm -lc -Wl,--end-group
 
 # QSTR sources (for string interning)
+SRC_QSTR += extmod/machine_i2c.c
+SRC_QSTR += extmod/machine_mem.c
+SRC_QSTR += extmod/machine_spi.c
+SRC_QSTR += extmod/modbinascii.c
+SRC_QSTR += extmod/modhashlib.c
+SRC_QSTR += extmod/modheapq.c
+SRC_QSTR += extmod/modjson.c
+SRC_QSTR += extmod/modmachine.c
+SRC_QSTR += extmod/modmarshal.c
+SRC_QSTR += extmod/modos.c
+SRC_QSTR += extmod/modplatform.c
+SRC_QSTR += extmod/modrandom.c
+SRC_QSTR += extmod/modre.c
 SRC_QSTR += extmod/modtime.c
 SRC_QSTR += extmod/moductypes.c
-SRC_QSTR += extmod/modjson.c
-SRC_QSTR += extmod/modre.c
-SRC_QSTR += extmod/modbinascii.c
-SRC_QSTR += extmod/modheapq.c
-SRC_QSTR += extmod/modhashlib.c
-SRC_QSTR += extmod/modrandom.c
-SRC_QSTR += extmod/modplatform.c
-SRC_QSTR += extmod/modmarshal.c
-SRC_QSTR += shared/readline/readline.c
-SRC_QSTR += shared/runtime/pyexec.c
-SRC_QSTR += shared/runtime/sys_stdio_mphal.c
-SRC_QSTR += extmod/modos.c
+SRC_QSTR += peripheral/machine_camera.c
 SRC_QSTR += extmod/modvfs.c
 SRC_QSTR += extmod/vfs.c
 SRC_QSTR += extmod/vfs_reader.c
@@ -188,6 +247,19 @@ SRC_QSTR += extmod/vfs_blockdev.c
 SRC_QSTR += extmod/vfs_fat.c
 SRC_QSTR += extmod/vfs_fat_diskio.c
 SRC_QSTR += extmod/vfs_fat_file.c
+SRC_QSTR += extmod/vfs_lfs.c
+SRC_QSTR += peripheral/machine_i2c.c
+SRC_QSTR += peripheral/machine_lcd.c
+SRC_QSTR += peripheral/machine_spi.c
+SRC_QSTR += peripheral/machine_uart.c
+SRC_QSTR += peripheral/pin.c
+SRC_QSTR += peripheral/pin_irq.c
+SRC_QSTR += peripheral/sdcard.c
+SRC_QSTR += shared/readline/readline.c
+SRC_QSTR += shared/runtime/mpirq.c
+SRC_QSTR += shared/runtime/pyexec.c
+SRC_QSTR += shared/runtime/sys_stdio_mphal.c
+SRC_QSTR += $(GEN_PINS_SRC)
 
 # ---- Object files ----
 # Preserve the source path below BUILD.  Flattening with notdir makes
@@ -220,13 +292,16 @@ $(BUILD)/_frozen_mpy.c: $(TOP)/tests/assets/frozentest.mpy $(BUILD)/genhdr/qstrd
 	$(Q)$(TOP)/tools/mpy-tool.py -f -q $(BUILD)/genhdr/qstrdefs.preprocessed.h -mlongint-impl=none $< > $@
 
 # Link — use GCC instead of LD so that libgcc/libc paths are resolved
+ifeq ($(BOARD),CPKCOR_RA8P1)
 LINKER_DEPS = $(LD_SCRIPT) \
-    $(FSP_PROJECT_DIR)/Debug/memory_regions.ld \
+    $(FSP_PROJECT_DIR)/script/memory_regions_cpkcor.ld \
     $(FSP_PROJECT_DIR)/Debug/fsp_gen.ld
+endif
 
-$(BUILD)/firmware.elf: $(OBJ)
+$(BUILD)/firmware.elf: $(OBJ) $(LINKER_DEPS)
 	$(ECHO) "LINK $@"
-	$(Q)$(CC) $(LDFLAGS) -o $@ $(OBJ) $(LIBS)
+	$(file >$@.in,$(LDFLAGS) -o $@ $(OBJ) $(LIBS))
+	$(Q)$(CC) @"$@.in"
 	$(Q)$(SIZE) $@
 
 # Binary and hex outputs
@@ -249,11 +324,13 @@ gencdb:
 # ---- Pre-build target for e2 studio integration ----
 # Generates all auto-generated headers without compiling/linking.
 # Usage: make BOARD=CPKCOR_RA8P1 genhdr
+GENHDR_DEPS += $(BUILD)/genhdr/compressed.data.h
+GENHDR_DEPS += $(BUILD)/genhdr/moduledefs.h
 GENHDR_DEPS  = $(BUILD)/genhdr/mpversion.h
 GENHDR_DEPS += $(BUILD)/genhdr/qstrdefs.generated.h
-GENHDR_DEPS += $(BUILD)/genhdr/moduledefs.h
 GENHDR_DEPS += $(BUILD)/genhdr/root_pointers.h
-GENHDR_DEPS += $(BUILD)/genhdr/compressed.data.h
+GENHDR_DEPS += $(GEN_PINS_HDR)
+GENHDR_DEPS += $(GEN_PINS_SRC)
 
 .PHONY: genhdr
 genhdr: $(GENHDR_DEPS)
@@ -295,14 +372,23 @@ info:
 	@echo "  $(INC)" | tr ' ' '\n' | sed 's/^-I/  /'
 	@echo ""
 	@echo "============================================"
-	@echo "  Source files (SRC_C):"
-	@echo "============================================"
-	@for f in $(SRC_C); do echo "  $$f"; done
-	@echo ""
-	@echo "============================================"
 	@echo "  QSTR sources (SRC_QSTR):"
 	@echo "============================================"
 	@for f in $(SRC_QSTR); do echo "  $$f"; done
+	@echo ""
+	@echo "============================================"
+	@echo "  Pin config:"
+	@echo "============================================"
+	@echo "  GEN_PINS_SRC = $(GEN_PINS_SRC)"
+	@echo "  HEADER_BUILD = $(HEADER_BUILD)"
+
+# Generate Pin objects and alternate-function metadata from the board AF table.
+$(OBJ): | $(GEN_PINS_HDR)
+
+.PRECIOUS: $(GEN_PINS_HDR) $(GEN_PINS_SRC)
+$(GEN_PINS_HDR) $(GEN_PINS_SRC) &: $(MAKE_PINS_DEPS) | $(HEADER_BUILD)
+	$(ECHO) "GEN $(GEN_PINS_SRC)"
+	$(Q)$(PYTHON) $(MAKE_PINS) --af-csv $(BOARD_AF) --output-header $(GEN_PINS_HDR) --output-source $(GEN_PINS_SRC)
 
 # Include MicroPython standard rules
 include $(TOP)/py/mkrules.mk

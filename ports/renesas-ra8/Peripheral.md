@@ -18,7 +18,16 @@
 
 ### machine.mem_backup(region=0)
 
-返回一个不受软复位影响的内存
+返回一个不受软复位影响的内存。当前只提供一个 backup mem，且仅不受软复位影响，硬复位和断电会清除状态
+
+```python
+# 有参调用和无参调用会返回同一块内存，虽然是不同的对象
+backup_a = machine.mem_backup()
+backup_b = machine.mem_backup(0)
+
+# 这种调用会抛出异常 ValueError
+backup_c = machine.mem_backup(1)
+```
 
 ## 复位相关
 
@@ -52,11 +61,11 @@
 
 ### machine.freq()
 
-返回以 Hz 为单位的 CPU 时钟频率
+返回以 Hz 为单位的 CPU 时钟频率。当前仅支持查询，不支持在运行时设置频率。
 
 ### machine.idle()
 
-进入低功耗状态，看描述应该是类似调用 `__WFE()` 
+执行 `__WFI()` 进入等待中断状态，并在中断发生后继续执行。
 
 ### machine.lightsleep([time_ms])
 
@@ -66,17 +75,13 @@
 
 ### machine.wake_reason()
 
-获取唤醒原因
-
-### machine.wake_pins()
-
-获取可用于外部唤醒的按键号
+获取唤醒原因。当前仅完成接口框架，在低功耗唤醒检测接入前返回 `machine.WAKE_UNKNOWN`。
 
 ## 其它功能
 
 ### machine.unique_id()
 
-获取唯一 ID
+获取 MCU 的唯一 ID，并以 `bytes` 对象返回。
 
 ### machine.time_pulse_us(pin,pulse_level,timeout_us=1000000,/)
 
@@ -88,7 +93,7 @@
 
 ### machine.rng()
 
-返回软件生成的 24bit 随机数
+使用 RSIP 硬件随机数生成器返回一个 24 位随机数。
 
 ---
 
@@ -96,26 +101,19 @@ API 完成情况。函数说明写在上方每个函数的标题下
 
 | 函数                    | 状态 |
 | ----------------------- | ---- |
-| machine.mem8()          | ❌    |
-| machine.mem16()         | ❌    |
-| machine.mem32()         | ❌    |
-| machine.mem_backup()    | ❌    |
-| machine.reset()         | ❌    |
-| machine.soft_reset()    | ❌    |
-| machine.reset_cause()   | ❌    |
-| machine.bootloader()    | ❌    |
-| machine.disable_irq()   | ❌    |
-| machine.enable_irq()    | ❌    |
-| machine.freq()          | ❌    |
-| machine.idle()          | ❌    |
-| machine.lightsleep()    | ❌    |
-| machine.deepsleep()     | ❌    |
-| machine.wake_reason()   | ❌    |
-| machine.wake_pins()     | ❌    |
-| machine.unique_id()     | ❌    |
-| machine.time_pulse_us() | ❌    |
-| machine.bitstream()     | ❌    |
-| machine.rng()           | ❌    |
+| machine.mem8()          | ✅    |
+| machine.mem16()         | ✅    |
+| machine.mem32()         | ✅    |
+| machine.mem_backup()    | ✅    |
+| machine.reset()         | ✅    |
+| machine.soft_reset()    | ✅    |
+| machine.reset_cause()   | ✅    |
+| machine.disable_irq()   | ✅    |
+| machine.enable_irq()    | ✅    |
+| machine.freq()          | ✅    |
+| machine.idle()          | ✅    |
+| machine.unique_id()     | ✅    |
+| machine.rng()           | ✅    |
 
 ## class Pin
 
@@ -129,23 +127,21 @@ API 完成情况。函数说明写在上方每个函数的标题下
 
 参数：
 
-- id: int、字符串或由端口号和引脚号组成的元组。RA8 上使用字符串时，比如 `'P006'`
+- id: int、字符串或由端口号和引脚号组成的元组。RA8 上使用字符串时，比如 `'P006'`。仅放出部分可用 IO，可用 IO 在每个 boards 文件夹下的引脚复用表中，或通过 `help(Pin.board)` 和 `help(Pin.cpu)` 列出所有可用 Pin
 - mode
     - Pin.IN: 配置为输入
     - Pin.OUT: 配置为输出
     - Pin.OPEN_DRAIN: 配置为开漏
     - Pin.ALT: 配置为复用功能
     - Pin.ALT_OPEN_DRAIN: 配置为复用开漏
-    - Pin.ANALOG: 配置为模拟输入
+    - Pin.ANALOG: 配置为模拟输入，在模拟输入模式下，不能设置 `pull`、`value`、`driver` 属性
 - pull
     - None: 无上下拉
     - Pin.PULL_UP: 内部上拉
     - Pin.PULL_DOWN: 内部下拉
-- value: 仅在 `Pin.OUT` 和 `Pin.OPEN_DRAIN` 模式下有效，用于设置引脚的初始输出值。未指定时保持引脚原有状态
-- drive: 设置引脚的输出驱动能力，可使用 `Pin.DRIVE_0`、`Pin.DRIVE_1` 等常量。数值越大，驱动能力越强，具体能力由端口决定
+- value: 仅在 `Pin.OUT` 和 `Pin.OPEN_DRAIN` 模式下有效，用于设置引脚的初始输出值。使用 `True` 或者 `1` 来表示高，`False` 或者 `0` 来表示低
+- drive: 设置引脚的输出驱动能力，可使用 `Pin.DRIVE_0`、`Pin.DRIVE_1`、`Pin.DRIVE_2`、`Pin.DRIVE_3`，分别对应 L、M、H、HH
 - alt: 设置引脚的复用功能，仅在 `Pin.ALT` 和 `Pin.ALT_OPEN_DRAIN` 模式下有效，可用值由端口决定
-
-未指定的参数会保持引脚原有状态。配置为复用功能后，除重新调用构造函数或 `Pin.init()` 外，其它 `Pin` 方法的行为未定义。
 
 ### Pin.init(mode=-1,pull=-1,*,value=None,drive=0,alt=-1)
 
@@ -156,13 +152,8 @@ API 完成情况。函数说明写在上方每个函数的标题下
 读取或设置引脚的数字电平：
 
 - 不传入 `x` 时，读取引脚电平，低电平返回 `0`，高电平返回 `1`
-- 传入 `x` 时，根据其布尔值设置输出电平：真值设置为 `1`，假值设置为 `0`，并返回 `None`
-
-读取和设置的具体行为与当前引脚模式有关：
-
-- Pin.IN: 读取引脚的实际输入电平；写入值仅保存到输出缓冲区，引脚仍保持高阻态
-- Pin.OUT: 写入值会立即更新输出电平；读取行为未定义
-- Pin.OPEN_DRAIN: 写入 `0` 时输出低电平，写入 `1` 时进入高阻态；高阻态下可读取引脚的实际输入电平
+- 传入 `x` 时，根据其布尔值设置输出电平：真值设置为 `1`，假值设置为 `0`，并返回 `None` 
+- `x` 可以用 True 或者 1 表示高电平，用 False 或者 0 表示低电平
 
 ### Pin.__call__([x])
 
@@ -191,6 +182,8 @@ API 完成情况。函数说明写在上方每个函数的标题下
 - priority: 中断优先级，可用范围由端口决定，数值越大优先级越高
 - wake: 指定该中断可以从哪些低功耗模式唤醒系统，可使用 `machine.IDLE`、`machine.SLEEP`、`machine.DEEPSLEEP` 或它们的按位或组合
 - hard: 为 `True` 时使用硬中断。硬中断延迟更低，但中断处理函数中不能分配内存；并非所有端口都支持此参数
+
+当前 RA8P1 端口支持安全引脚使用的 IRQ0～IRQ19、IRQ21～IRQ31 通道，支持下降沿、上升沿、双边沿和低电平触发。当前 FSP ICU 驱动不支持高电平触发，使用 `Pin.IRQ_HIGH_LEVEL` 时抛出 `ValueError`。低功耗唤醒尚未实现，`wake` 仅支持 `None`，其它值抛出 `NotImplementedError`。
 
 以下方法不属于 `Pin` 核心 API，仅部分端口提供。
 
@@ -237,29 +230,31 @@ API 完成情况。函数说明写在上方每个函数的标题下
 
 API 完成情况。函数说明写在上方每个函数的标题下
 
+状态说明：✅ 已实现并验证；🟡 部分实现或尚待板端验证；❌ 未实现。
+
 | 函数或属性       | 状态 |
 | ---------------- | ---- |
-| machine.Pin()    | ❌    |
-| Pin.init()       | ❌    |
-| Pin.value()      | ❌    |
-| Pin.__call__()   | ❌    |
-| Pin.on()         | ❌    |
-| Pin.off()        | ❌    |
-| Pin.irq()        | ❌    |
-| Pin.low()        | ❌    |
-| Pin.high()       | ❌    |
-| Pin.mode()       | ❌    |
-| Pin.pull()       | ❌    |
-| Pin.drive()      | ❌    |
-| Pin.toggle()     | ❌    |
-| Pin.board        | ❌    |
-| Pin.cpu          | ❌    |
+| machine.Pin()    | ✅    |
+| Pin.init()       | ✅    |
+| Pin.value()      | ✅    |
+| Pin.__call__()   | ✅    |
+| Pin.on()         | ✅    |
+| Pin.off()        | ✅    |
+| Pin.irq()        | ✅    |
+| Pin.low()        | ✅    |
+| Pin.high()       | ✅    |
+| Pin.mode()       | ✅    |
+| Pin.pull()       | ✅    |
+| Pin.drive()      | ✅    |
+| Pin.toggle()     | ✅    |
+| Pin.board        | ✅    |
+| Pin.cpu          | ✅    |
 
 ## class SPI
 
 参考：[MicroPython class SPI](https://docs.micropython.org/en/latest/library/machine.SPI.html)
 
-SPI 是由控制器驱动的同步串行通信协议。总线通常包含 `SCK`、`MOSI` 和 `MISO` 三根信号线。多个设备可以共用同一总线，但每个设备需要独立的 `CS` 片选信号，片选信号由用户通过 `machine.Pin` 控制。
+SPI 是由控制器驱动的同步串行通信协议。总线通常包含 `SCK`、`MOSI` 和 `MISO` 三根信号线。多个设备可以共用同一总线，但每个设备需要独立的 `CS` 片选信号。片选信号可以由用户通过 `machine.Pin` 手动控制，也可以通过硬件 SPI 的可选 `cs` 参数自动控制。
 
 RA8P1 有 2 个 SPI 和 9 个 SCI（SCI9 已被 REPL 占用），对 Python 代码来说，先从专用的 SPI 开始分配资源，然后再到 SCI。需要注意看原理图，不要影响到其它板子已经连接的器件，如果某个外设会影响到现有连接，则对应的外设不允许 Python 调用。对 SCI 来说还需要注意与 IIC、UART 的共享。
 
@@ -282,7 +277,7 @@ RA8P1 有 2 个 SPI 和 9 个 SCI（SCI9 已被 REPL 占用），对 Python 代�
 
 参数含义与 `SPI.init()` 相同，通常至少需要指定 `sck`、`mosi` 和 `miso`。
 
-### SPI.init(baudrate=1000000,*,polarity=0,phase=0,bits=8,firstbit=SPI.MSB,sck=None,mosi=None,miso=None,pins=(SCK,MOSI,MISO))
+### SPI.init(baudrate=1000000,*,polarity=0,phase=0,bits=8,firstbit=SPI.MSB,sck=None,mosi=None,miso=None,cs=None,pins=(SCK,MOSI,MISO))
 
 使用指定参数初始化 SPI 总线。
 
@@ -296,6 +291,7 @@ RA8P1 有 2 个 SPI 和 9 个 SCI（SCI9 已被 REPL 占用），对 Python 代�
 - sck: 用作 SPI 时钟信号的 `machine.Pin` 对象
 - mosi: 用作控制器输出、外设输入信号的 `machine.Pin` 对象
 - miso: 用作控制器输入、外设输出信号的 `machine.Pin` 对象
+- cs: 可选的低电平有效片选引脚。传入 `machine.Pin` 时，每次 SPI 传输前自动拉低 CS，传输完成或出错后自动拉高 CS；显式传入 `None` 时关闭自动 CS；在 `init()` 中省略该参数时保留当前 CS 配置
 - pins: WiPy 端口使用的 `(SCK, MOSI, MISO)` 引脚元组，用于替代 `sck`、`mosi` 和 `miso` 参数
 
 硬件 SPI 可使用的引脚通常由外设固定，部分硬件可能提供几组可选引脚；软件 SPI 可以使用任意合适的引脚。
@@ -332,17 +328,21 @@ API 完成情况。函数说明写在上方每个函数的标题下
 
 | 函数或常量                 | 状态 |
 | -------------------------- | ---- |
-| machine.SPI()              | ❌    |
-| machine.SoftSPI()          | ❌    |
-| SPI.init()                 | ❌    |
-| SPI.deinit()               | ❌    |
-| SPI.read()                 | ❌    |
-| SPI.readinto()             | ❌    |
-| SPI.write()                | ❌    |
-| SPI.write_readinto()       | ❌    |
-| SPI.MSB                    | ❌    |
-| SPI.LSB                    | ❌    |
-| SPI.CONTROLLER             | ❌    |
+| machine.SPI()              | ✅    |
+| machine.SoftSPI()          | ✅    |
+| SPI.init()                 | ✅    |
+| SPI.deinit()               | ✅    |
+| SPI.read()                 | ✅    |
+| SPI.readinto()             | ✅    |
+| SPI.write()                | ✅    |
+| SPI.write_readinto()       | ✅    |
+| SPI.MSB                    | ✅    |
+| SPI.LSB                    | ✅    |
+
+
+### 注意
+
+1. RA8P1 端口不支持 `pins=(SCK, MOSI, MISO)` 参数。如需指定 SPI 引脚，必须同时使用 `sck=...`、`mosi=...` 和 `miso=...` 分别指定三个引脚；不能只指定其中一个或两个。三个参数全部省略时使用板级默认引脚；全部指定时，端口会检查它们是否属于同一 SPI 通道和同一复用组。
 
 ## class I2C
 
@@ -354,19 +354,24 @@ RA8P1 有 2 个 IIC（IIC0 已连接板子上其它器件，不允许 Python 调
 
 验证方式：需要另一个板子来互相通信，或者开多个外设互相通信
 
-### machine.I2C(id,*,scl,sda,freq=400000,timeout=50000)
+### machine.I2C(id,*,scl=None,sda=None,freq=400000,timeout=50000)
 
 创建并返回指定硬件总线上的 I2C 对象。
 
 参数：
 
-- id: I2C 外设编号，可用值由端口和开发板决定
-- scl: 用作 SCL 时钟线的 `machine.Pin` 对象
-- sda: 用作 SDA 数据线的 `machine.Pin` 对象
-- freq: SCL 的最大时钟频率，单位为 Hz
-- timeout: I2C 事务允许使用的最长时间，单位为微秒；部分端口不支持此参数
+- id: 当前支持 `I2C(1)` 和 `I2C(2)`
+- scl: 用作 SCL 时钟线的 `machine.Pin` 对象，可省略并使用当前通道默认引脚
+- sda: 用作 SDA 数据线的 `machine.Pin` 对象，可省略并使用当前通道默认引脚
+- freq: SCL 的最大时钟频率，单位为 Hz，当前硬件实现支持到 `1 MHz`
+- timeout: I2C 事务允许使用的最长时间，单位为微秒，默认 `50000 us`
 
-部分端口允许修改 `scl` 和 `sda`，部分端口则使用固定引脚或提供默认值。
+当前默认引脚：
+
+- `I2C(1)`：`SCL=P512`、`SDA=P511`
+- `I2C(2)`：`SCL=P515`、`SDA=P514`
+
+显式指定 `scl` 和 `sda` 时必须同时提供，两根引脚必须属于同一个 IIC 通道和同一组复用引脚；引脚会通过板级 AF 表校验，并进行占用管理。`timeout` 在底层传输前向上取整转换为毫秒。
 
 ### machine.SoftI2C(scl,sda,*,freq=400000,timeout=50000)
 
@@ -379,19 +384,22 @@ RA8P1 有 2 个 IIC（IIC0 已连接板子上其它器件，不允许 Python 调
 - freq: SCL 的最大时钟频率，单位为 Hz
 - timeout: 等待时钟拉伸的最长时间，单位为微秒。超时后抛出 `OSError(ETIMEDOUT)` 异常
 
-### I2C.init(scl,sda,*,freq=400000)
+### I2C.init(scl=None,sda=None,*,freq=None,timeout=None)
 
-使用指定参数初始化 I2C 总线。
+重新初始化 I2C 总线。未提供的参数保持当前配置。
 
 参数：
 
-- scl: 用作 SCL 时钟线的 `machine.Pin` 对象
-- sda: 用作 SDA 数据线的 `machine.Pin` 对象
+- scl: 用作 SCL 时钟线的 `machine.Pin` 对象；修改引脚时必须与 `sda` 同时提供
+- sda: 用作 SDA 数据线的 `machine.Pin` 对象；修改引脚时必须与 `scl` 同时提供
 - freq: SCL 时钟频率，单位为 Hz。硬件实际产生的频率可能低于请求值
+- timeout: I2C 事务超时时间，单位为微秒
+
+重新初始化时先校验引脚和频率是否可用，再关闭当前 IIC 实例并释放原 SCL/SDA，随后占用新引脚并重新打开硬件 IIC。频率校验失败时保留原配置和已打开的实例。
 
 ### I2C.deinit()
 
-关闭 I2C 总线。
+关闭 I2C 总线并释放当前 SCL/SDA 引脚。`deinit()` 后继续调用读写接口会返回 `ENODEV`；再次调用 `init()` 可重新启用该 I2C 对象。
 
 ### I2C.scan()
 
@@ -417,7 +425,13 @@ RA8P1 有 2 个 IIC（IIC0 已连接板子上其它器件，不允许 Python 调
 
 以下方法用于与指定地址的 I2C 设备进行标准读写操作。
 
+硬件 I2C 在 `stop=False` 后仅支持继续访问同一设备地址。若下一次访问换了地址，会先中止待续事务，再抛出 `OSError(EBUSY)`；捕获异常后可重新访问新地址。设备地址未应答返回 `ENODEV`，总线忙或仲裁丢失返回 `EBUSY`，硬件或软件超时返回 `ETIMEDOUT`。
+
+数据字节收到 NACK 时，`writeto()` 和 `writevto()` 返回已收到 ACK 的数据字节数，不包含设备地址。当前 FSP 在 NACK 后会结束事务，即使此前指定了 `stop=False`。
+
 ### I2C.readfrom(addr,nbytes,stop=True,/)
+
+当前硬件 I2C 要求读取长度大于零，零长度读取抛出 `OSError(EINVAL)`。此限制也适用于空缓冲区读取和零长度寄存器读取。
 
 从地址为 `addr` 的设备读取 `nbytes` 个字节。`stop` 为 `True` 时在传输结束后产生 STOP 条件。返回包含接收数据的 `bytes` 对象。
 
@@ -434,6 +448,8 @@ RA8P1 有 2 个 IIC（IIC0 已连接板子上其它器件，不允许 Python 调
 向地址为 `addr` 的设备依次发送 `vector` 中多个缓冲区的数据，设备地址只发送一次。`vector` 应为由缓冲区对象组成的元组或列表，其中可以包含长度为零的对象。收到 NACK 后停止发送剩余内容，返回收到的 ACK 数量。
 
 以下方法用于访问具有寄存器或存储器地址的 I2C 设备。
+
+寄存器地址或写入数据未完整得到 ACK 时抛出 `OSError(EIO)`，不会把部分传输当作成功。
 
 ### I2C.readfrom_mem(addr,memaddr,nbytes,*,addrsize=8)
 
@@ -453,22 +469,16 @@ API 完成情况。函数说明写在上方每个函数的标题下
 
 | 函数                       | 状态 |
 | -------------------------- | ---- |
-| machine.I2C()              | ❌    |
-| machine.SoftI2C()          | ❌    |
-| I2C.init()                 | ❌    |
-| I2C.deinit()               | ❌    |
-| I2C.scan()                 | ❌    |
-| I2C.start()                | ❌    |
-| I2C.stop()                 | ❌    |
-| I2C.readinto()             | ❌    |
-| I2C.write()                | ❌    |
-| I2C.readfrom()             | ❌    |
-| I2C.readfrom_into()        | ❌    |
-| I2C.writeto()              | ❌    |
-| I2C.writevto()             | ❌    |
-| I2C.readfrom_mem()         | ❌    |
-| I2C.readfrom_mem_into()    | ❌    |
-| I2C.writeto_mem()          | ❌    |
+| machine.I2C()              | ✅    |
+| I2C.init()                 | ✅    |
+| I2C.deinit()               | ✅    |
+| I2C.readfrom()             | ✅    |
+| I2C.readfrom_into()        | ✅    |
+| I2C.writeto()              | ✅    |
+| I2C.writevto()             | ✅    |
+| I2C.readfrom_mem()         | ✅    |
+| I2C.readfrom_mem_into()    | ✅    |
+| I2C.writeto_mem()          | ✅    |
 
 ## class UART
 
@@ -574,26 +584,121 @@ API 完成情况。函数说明写在上方每个函数的标题下
 
 | 函数或常量            | 状态 |
 | --------------------- | ---- |
-| machine.UART()        | ❌    |
-| UART.init()           | ❌    |
-| UART.deinit()         | ❌    |
-| UART.any()            | ❌    |
-| UART.read()           | ❌    |
-| UART.readinto()       | ❌    |
-| UART.readline()       | ❌    |
-| UART.write()          | ❌    |
-| UART.sendbreak()      | ❌    |
-| UART.flush()          | ❌    |
-| UART.txdone()         | ❌    |
-| UART.irq()            | ❌    |
-| UART.RTS              | ❌    |
-| UART.CTS              | ❌    |
-| UART.INV_TX           | ❌    |
-| UART.INV_RX           | ❌    |
-| UART.IRQ_RXIDLE       | ❌    |
-| UART.IRQ_RX           | ❌    |
-| UART.IRQ_TXIDLE       | ❌    |
-| UART.IRQ_BREAK        | ❌    |
+| machine.UART()        | ✅    |
+| UART.init()           | ✅    |
+| UART.deinit()         | ✅    |
+| UART.any()            | ✅    |
+| UART.read()           | ✅    |
+| UART.readinto()       | ✅    |
+| UART.readline()       | ✅    |
+| UART.write()          | ✅    |
+| UART.flush()          | ✅    |
+| UART.txdone()         | ✅    |
 
 
+# 屏幕与摄像头 Python 接口
 
+## 屏幕：machine.LCD
+
+```python
+LCD(model)                             # 按型号创建并初始化屏幕对象
+LCD("tfp410")                          # TFP410 HDMI
+LCD("st7796u_mipi")                    # ST7796U MIPI DSI
+LCD("st7796u_spi")                     # ST7796U SPI
+# 兼容旧名称 "hdmi"、"mipi"、"spi"，新代码推荐使用型号名称
+
+lcd.fill(color)                        # 全屏填充指定颜色
+lcd.pixel(x, y, color)                 # 设置指定位置的像素颜色
+lcd.hline(x, y, width, color)           # 绘制水平线
+lcd.vline(x, y, height, color)          # 绘制垂直线
+lcd.line(x1, y1, x2, y2, color)         # 绘制两点之间的直线
+lcd.rect(x, y, width, height, color, fill=False)          # 绘制矩形，fill 控制是否填充
+lcd.ellipse(cx, cy, xr, yr, color, fill=False, mask=15)   # 绘制椭圆，mask 选择绘制的象限
+lcd.poly(x, y, coordinates, color, fill=False)           # 绘制多边形，coordinates 为顶点坐标数组
+lcd.text(text, x, y, color)            # 在指定位置绘制文字
+lcd.deinit()                          # 释放屏幕资源
+```
+
+### HDMI / MIPI 帧缓冲接口
+
+```python
+lcd.pixel(x, y)                        # 读取帧缓冲中指定位置的像素颜色
+```
+
+rect()、ellipse()、poly() 的可选参数按位置传入。
+
+### SPI 屏幕初始化与资源释放
+
+```python
+from machine import LCD
+
+lcd = LCD("st7796u_spi")
+lcd.fill(0xF800)
+lcd.deinit()
+
+lcd = LCD("st7796u_spi")
+lcd.fill(0x07E0)
+lcd.deinit()
+```
+
+## 摄像头：machine.Camera
+
+```python
+Camera()                              # 创建默认 OV5640 摄像头对象，不启动采集
+Camera("ov5640")                       # 选择 DVP 的 OV5640 型号
+Camera("ov7725")                       # 选择 DVP 的 OV7725 型号
+# MIPI 采集固定使用 OV5640；双路推荐 DVP OV7725 + MIPI OV5640
+
+Camera.DVP                            # DVP 摄像头接口常量
+Camera.MIPI                           # MIPI CSI 摄像头接口常量
+
+cam.init()                            # 启动 DVP 后台 HDMI 预览，与 start() 相同
+cam.start()                           # 启动 DVP 后台 HDMI 预览
+cam.start_mipi()                       # 启动 MIPI 单路采集，不自动显示
+cam.start_dual()                       # 启动 DVP 和 MIPI 双路采集，不自动显示
+cam.stop()                            # 停止摄像头并释放资源
+cam.deinit()                          # 停止摄像头并释放资源，与 stop() 相同
+cam.is_running()                      # 查询摄像头是否正在运行
+cam.last_error()                      # 获取最近记录的底层错误码
+
+cam.configure(*, width=当前值, height=当前值, fps=当前值, interface=Camera.DVP)
+# 启动采集前配置宽度、高度和帧率；省略的配置项保持原值
+# fps=0 使用驱动默认帧率策略
+# 板级默认：DVP 640x480，MIPI 1024x600
+
+cam.fps(interface=Camera.DVP, *, measured=True, interval_ms=1000)
+# 查询帧率；measured=True 时按指定时长实测，False 时查询配置帧率
+
+cam.snapshot()                        # 从 DVP 后台预览拍照，返回图像对象
+cam.snapshot(interface)               # 从双路或 MIPI 单路采集拍照，返回图像对象、宽、高和格式
+cam.show()                            # 默认将 MIPI 图像显示到 HDMI
+cam.show(Camera.DVP)                  # 双路采集时将 DVP 图像显示到 HDMI（位置参数）
+cam.show(Camera.MIPI)                 # 将 MIPI 图像显示到 HDMI（位置参数）
+cam.show_dual()                       # 双路图像显示到 HDMI；OV7725 双路零拷贝持续刷新
+cam.mipi_status()                     # 获取 MIPI 接收、帧计数和硬件诊断状态
+```
+
+### 双摄像头启动示例（DVP OV7725 + MIPI OV5640）
+
+```python
+from machine import Camera
+
+cam = Camera("ov7725")
+cam.start_dual()
+cam.show_dual()
+
+print(cam.fps(Camera.DVP))
+print(cam.fps(Camera.MIPI))
+print(cam.mipi_status()["vin_preclip_v_err"])
+```
+
+双路显示内部自动初始化 TFP410 HDMI，无需提前创建 LCD 对象。首次 show_dual() 会补足采集启动后的 1 秒等待时间。
+
+## 图像对象：CameraFrame（snapshot 返回）
+
+```python
+frame.size()                          # 获取图像数据的总字节数
+frame.readinto(buffer, offset=0)       # 从指定字节偏移读取到缓冲区，返回实际读取字节数
+frame.release()                       # 释放图像占用的内存
+frame.__del__()                       # 垃圾回收时释放图像内存的清理接口
+```

@@ -1,18 +1,24 @@
-#include "py/mpconfig.h"
-#include "py/mphal.h"
-#include "py/stream.h"
-
 #include "bsp_api.h"
 #include "console.h"
 #include "hal_data.h"
+#include "mpconfigport.h"
+#include "mphalport.h"
+#include "rtc.h"
+#include "perf_counter/perf_counter.h"
+
 #include "FreeRTOS.h"
 #include "task.h"
-#include "perf_counter/perf_counter.h"
+
+#include "py/mpconfig.h"
+#include "py/mphal.h"
+#include "py/runtime.h"
+#include "py/stream.h"
+#include "shared/timeutils/timeutils.h"
 
 #define TAG __FUNCTION__
 
 #ifndef __MPHALPORT_DEBUG
-#define __MPHALPORT_DEBUG   1
+#define __MPHALPORT_DEBUG   0
 #endif
 
 #if __MPHALPORT_DEBUG
@@ -34,6 +40,33 @@ void mp_hal_delay_ms(mp_uint_t ms)
 void mp_hal_delay_us(mp_uint_t us)
 {
     R_BSP_SoftwareDelay(us, BSP_DELAY_UNITS_MICROSECONDS);
+}
+
+void mp_hal_get_random(size_t n, uint8_t *buf)
+{
+	size_t i;
+	fsp_err_t err;
+
+	size_t repeat = n / 16;
+	size_t remain = n % 16;
+	uint32_t random[4] = {0};
+	uint8_t *p_buf = buf;
+
+	for (i = 0; i < repeat; i++) {
+		err = R_RSIP_RandomNumberGenerate(g_rsip.p_ctrl, (uint8_t *)&random);
+		if (err != FSP_SUCCESS) {
+			mp_raise_msg_varg(&mp_type_OSError, MP_ERROR_TEXT("RSIP failed: %lu"), err);
+		}
+		memcpy(p_buf, random, 16);
+		p_buf = &p_buf[16];
+	}
+	if (remain) {
+		err = R_RSIP_RandomNumberGenerate(g_rsip.p_ctrl, (uint8_t *)&random);
+		if (err != FSP_SUCCESS) {
+			mp_raise_msg_varg(&mp_type_OSError, MP_ERROR_TEXT("RSIP failed: %lu"), err);
+		}
+		memcpy(p_buf, random, remain);
+	}
 }
 
 void mp_hal_set_interrupt_char(char c)
@@ -165,4 +198,18 @@ mp_uint_t mp_hal_ticks_ms(void)
 mp_uint_t mp_hal_ticks_us(void)
 {
     return (mp_uint_t)get_system_us();
+}
+
+uint64_t mp_hal_time_ns(void)
+{
+    uint64_t ns = 0;
+#if MICROPY_HW_ENABLE_RTC
+    rtc_time_t r;
+    RTC_GetCalendarTime(&r);
+    /* TODO Time may incorrect, wait validate */
+    ns = timeutils_seconds_since_epoch(r.tm_year + 2000, r.tm_mon + 1, r.tm_mday, r.tm_hour, r.tm_min, r.tm_sec);
+    ns *= 1000000000ULL;
+#else
+#endif
+    return ns;
 }

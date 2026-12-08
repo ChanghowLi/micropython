@@ -44,14 +44,29 @@
 	</natures>
 	<linkedResources>
 		<link>
+			<name>drivers</name>
+			<type>2</type>
+			<locationURI>$%7BPARENT-5-PROJECT_LOC%7D/drivers</locationURI>
+		</link>
+		<link>
 			<name>extmod</name>
 			<type>2</type>
 			<locationURI>$%7BPARENT-5-PROJECT_LOC%7D/extmod</locationURI>
 		</link>
 		<link>
+			<name>littlefs</name>
+			<type>2</type>
+			<locationURI>$%7BPARENT-5-PROJECT_LOC%7D/lib/littlefs</locationURI>
+		</link>
+		<link>
 			<name>oofatfs</name>
 			<type>2</type>
 			<locationURI>$%7BPARENT-5-PROJECT_LOC%7D/lib/oofatfs</locationURI>
+		</link>
+		<link>
+			<name>peripheral</name>
+			<type>2</type>
+			<locationURI>$%7BPARENT-3-PROJECT_LOC%7D/peripheral</locationURI>
 		</link>
 		<link>
 			<name>py</name>
