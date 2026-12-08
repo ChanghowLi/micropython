@@ -5,6 +5,7 @@
 /*================================== INCLUDES =====================================================*/
 
 #include <inttypes.h>
+#include <stdio.h>
 #include "hal_data.h"
 #include "i2c.h"
 #include <string.h>
@@ -20,6 +21,10 @@ void OV7725_SetI2C(i2c_t *bus)
 
 #ifndef __OV7725_DEBUG
 #define __OV7725_DEBUG	1
+#endif
+
+#ifndef OV7725_TRACE
+#define OV7725_TRACE 0
 #endif
 
 #define OV7725_PIN_PWR_ON		BSP_IO_PORT_07_PIN_10
@@ -413,7 +418,7 @@ static const struct OV7725Reg sc_init_table[] = {
 	{COM10,     0x02},
 	/* DSP control */
 	{TGT_B,     0x7F},
-	{FIXGAIN,   0x09},
+	{FIXGAIN,   0x00}, /* Equal 1x analog gain for R, B, Gr and Gb; leave AWB enabled. */
 	{AWB_CTRL0, 0xE0},
 	{DSP_CTRL1, 0xFF},
 	{DSP_CTRL2, 0x00},
@@ -448,8 +453,8 @@ static const struct OV7725Reg sc_init_table[] = {
 	{CONTRAST,  0x20},
 	{UVADJ0,    0x81},
 	{SDE,       0X06},
-	{USAT,      0x65},
-	{VSAT,      0x65},
+	{USAT,      0x40}, /* Unity chroma gain (OV7725 datasheet default). */
+	{VSAT,      0x40}, /* Unity chroma gain; avoid amplifying color cast. */
 	{HUECOS,    0X80},
 	{HUESIN,    0X80},
 	/* GAMMA config */
@@ -471,11 +476,12 @@ static const struct OV7725Reg sc_init_table[] = {
 	{SLOP,      0x20},
 	/* Horizontal mirror image
 	 * 注：datasheet默认0x10,即改变YUV为UVY格式。但是摄像头不是芯片而是模组时，要将0X10中的1变成0，即设置YUV格式。 */
-	{COM3,      0x80},
+	{COM3,      COM3_MIRROR}, /* Reverse horizontal readout for board orientation. */
 	{COM5,      0x65},
 };
 
-static bool s_capture_start;
+static volatile bool s_capture_start;
+static volatile uint32_t s_capture_rearm_error;
 static uint8_t s_current_fps;
 static uint16_t s_current_length;
 static uint16_t s_current_width;
@@ -496,7 +502,7 @@ static ceu_extended_cfg_t s_extend_cfg;
 
 void CEU_OV7725_Callback(capture_callback_args_t *p_args);
 static void hardReset(void);
-static void pinConfig(void);
+static uint32_t pinConfig(void);
 static uint32_t setOutputWindow(CameraResolutionEnum res, uint16_t length, uint16_t width);
 static uint32_t softReset(void);
 
@@ -507,6 +513,12 @@ uint32_t OV7725_GetCaptureCnt(CameraInterfaceEnum interface, uint32_t *cnt)
 	IS_INVALID_POINT(cnt);
 
 	(void)interface;
+	/* Report ISR failures only from the calling task, never from CEU IRQ. */
+	uint32_t rearm_error = s_capture_rearm_error;
+	if (rearm_error != FSP_SUCCESS) {
+		/* The board may query this counter inside a critical section. */
+		return rearm_error;
+	}
 
 	*cnt = s_capture_cnt;
 
@@ -560,7 +572,8 @@ uint32_t OV7725_Init(CameraInterfaceEnum interface, CameraRotationBufferType *rb
 	(void)val;
 	(void)interface;
 
-	pinConfig();
+	err = pinConfig();
+	UNLIKE_RETURN(err, FSP_SUCCESS, "pinConfig failed: %" PRIu32, err);
 	R_BSP_SoftwareDelay(50, BSP_DELAY_UNITS_MILLISECONDS);
 	hardReset();
 	R_BSP_SoftwareDelay(300, BSP_DELAY_UNITS_MILLISECONDS);
@@ -875,7 +888,6 @@ uint32_t OV7725_StartCapture(const void *peri, CameraInterfaceEnum interface, ui
 {
 	uint32_t err;
 
-	IS_INVALID_POINT(image_buffer);
 	IS_INVALID_POINT(peri);
 	if ((s_current_length == 0U) || (s_current_width == 0U)) {
 		return FSP_ERR_NOT_INITIALIZED;
@@ -885,6 +897,11 @@ uint32_t OV7725_StartCapture(const void *peri, CameraInterfaceEnum interface, ui
 	const capture_cfg_t *p_cfg = ((capture_instance_t *)peri)->p_cfg;
 	const ceu_extended_cfg_t *p_extend = (const ceu_extended_cfg_t *)p_cfg->p_extend;
 		if (s_rotation_buf == NULL) { return FSP_ERR_NOT_OPEN; }
+		/* NULL selects the rotation buffers already supplied by the board. */
+		if (image_buffer == NULL && (s_rotation_buf->length == 0U ||
+		    s_rotation_buf->buffer[0] == NULL)) {
+			return FSP_ERR_INVALID_POINTER;
+		}
 		if (s_rotation_buf->single_frame && p_extend->capture_format != CEU_CAPTURE_FORMAT_DATA_SYNCHRONOUS) {
 			return FSP_ERR_UNSUPPORTED;
 		}
@@ -892,6 +909,9 @@ uint32_t OV7725_StartCapture(const void *peri, CameraInterfaceEnum interface, ui
 	(void)interface;
 
 	if (s_ceu_inst_ctrl != p_ctrl) {
+		uint8_t orientation;
+		IIC_READ_CHECK(COM3, &orientation);
+		if (OV7725_TRACE) printf("OV7725 orientation: COM3=0x%02X\r\n", (unsigned)orientation);
 		if ((s_ceu_inst_ctrl != NULL) && s_ceu_inst_ctrl->open) {
 			return FSP_ERR_IN_USE;
 		}
@@ -901,6 +921,7 @@ uint32_t OV7725_StartCapture(const void *peri, CameraInterfaceEnum interface, ui
 	}
 	s_capture_start = false;
 	s_capture_ready = false;
+	s_capture_rearm_error = FSP_SUCCESS;
 	if (s_ceu_inst_ctrl->open) {
 		err = R_CEU_Close(s_ceu_inst_ctrl);
 		UNLIKE_RETURN(err, 0, "CEU_Close failed: %" PRIu32, err);
@@ -952,8 +973,12 @@ uint32_t OV7725_StopCapture(const void *peri, CameraInterfaceEnum interface)
 
 	(void)interface;
 
+	IS_INVALID_POINT(peri);
 	ceu_instance_ctrl_t *p_ctrl = ((capture_instance_t *)peri)->p_ctrl;
 	s_capture_start = false;
+	if (!p_ctrl->open) {
+		return FSP_ERR_NOT_OPEN;
+	}
 	err = R_CEU_Close(p_ctrl);
 	if (err == 0) {
 		s_capture_start = false;
@@ -1044,13 +1069,14 @@ void CEU_OV7725_Callback(capture_callback_args_t *p_args)
 					s_rotation_buf->index = 0;
 				}
 				if (s_rotation_buf->buffer[s_rotation_buf->index] == NULL) {
-					OV7725_LOGE("Buffer rotation error");
+					s_capture_rearm_error = FSP_ERR_INVALID_POINTER;
 					s_capture_ready = false;
 					s_capture_start = false;
+					return;
 				}
 				err = R_CEU_CaptureStart(p_args->p_context, s_rotation_buf->buffer[s_rotation_buf->index]);
 				if (err) {
-					OV7725_LOGE("CaptureStart failed: %" PRIu32, err);
+					s_capture_rearm_error = err;
 					s_capture_ready = false;
 					s_capture_start = false;
 				}
@@ -1162,9 +1188,8 @@ static void hardReset(void)
 	R_BSP_PinAccessDisable();
 }
 
-static void pinConfig(void)
+static uint32_t pinConfig(void)
 {
-	ioport_instance_ctrl_t pin_ctrl;
 	ioport_pin_cfg_t pin_cfg_data[13];
     ioport_cfg_t pin_cfg;
 
@@ -1199,7 +1224,9 @@ static void pinConfig(void)
     pin_cfg.number_of_pins = 13;
     pin_cfg.p_pin_cfg_data = (ioport_pin_cfg_t const *)&pin_cfg_data;
     pin_cfg.p_extend = NULL;
-    R_IOPORT_Open(&pin_ctrl, &pin_cfg);
+    /* Board IOPORT was opened in R_BSP_WarmStart; do not use an
+     * uninitialized task-local control object here. */
+    return R_IOPORT_PinsCfg(g_ioport.p_ctrl, &pin_cfg);
 }
 
 static uint32_t softReset(void)

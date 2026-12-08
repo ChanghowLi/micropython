@@ -20,6 +20,7 @@ uint32_t machine_camera_stop_all(void);
 void machine_i2c_deinit_all(void);
 /* Whether Python machine.LCD owns a display instance. */
 bool machine_lcd_is_initialized(void);
+uint32_t machine_lcd_spi_deinit_on_reset(void);
 void machine_uart_deinit_all(void);
 
 #endif // MICROPY_INCLUDED_RENESAS_RA8_MODMACHINE_H

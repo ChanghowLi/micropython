@@ -1,10 +1,11 @@
-/* MicroPython controls single-camera HDMI preview or dual-camera capture.
+/* MicroPython controls DVP HDMI preview, MIPI-only or dual capture.
  * The constructor does not start hardware. Board code owns all resources. */
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
 #include "camera_board.h"
+#include "camera/ov5640.h"
 #include "FreeRTOS.h"
 #include "modmachine.h"
 #include "portable.h"
@@ -179,7 +180,8 @@ static mp_obj_t machine_camera_make_new(const mp_obj_type_t *type, size_t n_args
     /* One singleton controls the hardware; do not switch its sensor while
      * either preview or dual capture owns the camera peripherals. */
     if ((CameraPreview_IsRunning() && model != CameraPreview_GetModel()) ||
-        (CameraDual_IsActive() && model != CAMERA_MODEL_OV5640)) {
+        (CameraDual_IsActive() && model != s_machine_camera.model) ||
+        (CameraMIPI_IsActive() && model != CAMERA_MODEL_OV5640)) {
         mp_raise_OSError(MP_EBUSY);
     }
     s_machine_camera.base.type = type;
@@ -190,7 +192,7 @@ static mp_obj_t machine_camera_make_new(const mp_obj_type_t *type, size_t n_args
 static mp_obj_t machine_camera_start(mp_obj_t self_in)
 {
     machine_camera_obj_t *self = MP_OBJ_TO_PTR(self_in);
-    if (CameraDual_IsActive()) {
+    if (CameraDual_IsActive() || CameraMIPI_IsActive()) {
         mp_raise_OSError(MP_EBUSY);
     }
     if (CameraPreview_IsRunning()) {
@@ -207,26 +209,222 @@ static mp_obj_t machine_camera_start(mp_obj_t self_in)
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(machine_camera_start_obj, machine_camera_start);
 
-/* Keep preview start() compatible; dual capture does not initialize HDMI. */
-static mp_obj_t machine_camera_start_dual(mp_obj_t self_in)
+/* Diagnose OV5640 MIPI by itself, without CEU/DVP or HDMI initialization. */
+static mp_obj_t machine_camera_start_mipi(mp_obj_t self_in)
 {
     machine_camera_obj_t *self = MP_OBJ_TO_PTR(self_in);
     if (self->model != CAMERA_MODEL_OV5640) {
         mp_raise_OSError(MP_EOPNOTSUPP);
     }
+    if (CameraMIPI_IsRunning()) {
+        return mp_const_false;
+    }
+    s_dual_mode = true;
+    if (CameraPreview_IsRunning() || CameraDual_IsActive() ||
+        CameraMIPI_IsActive() || machine_lcd_is_initialized()) {
+        machine_camera_check_error(FSP_ERR_IN_USE);
+    }
+    Camera *mipi = NULL;
+    machine_camera_check_error(CameraMIPI_Start(&mipi));
+    return mp_const_true;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(machine_camera_start_mipi_obj, machine_camera_start_mipi);
+
+/* Keep preview start() compatible; dual capture does not initialize HDMI. */
+static mp_obj_t machine_camera_start_dual(mp_obj_t self_in)
+{
+    machine_camera_obj_t *self = MP_OBJ_TO_PTR(self_in);
     if (CameraDual_IsRunning()) {
         return mp_const_false;
     }
     s_dual_mode = true;
-    if (CameraPreview_IsRunning() || CameraDual_IsActive()) {
+    if (CameraPreview_IsRunning() || CameraDual_IsActive() ||
+        CameraMIPI_IsActive()) {
         machine_camera_check_error(FSP_ERR_IN_USE);
     }
     Camera *dvp = NULL;
     Camera *mipi = NULL;
-    machine_camera_check_error(CameraDual_Start(&dvp, &mipi));
+    machine_camera_check_error(CameraDual_StartModel(self->model, &dvp, &mipi));
     return mp_const_true;
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(machine_camera_start_dual_obj, machine_camera_start_dual);
+
+static mp_obj_t machine_camera_configure(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args)
+{
+    enum { ARG_width, ARG_height, ARG_fps, ARG_interface, ARG_mirror };
+    static const mp_arg_t allowed[] = {
+        { MP_QSTR_width, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL} },
+        { MP_QSTR_height, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL} },
+        { MP_QSTR_fps, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL} },
+        { MP_QSTR_interface, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = CAMERA_INTERFACE_DVP} },
+        { MP_QSTR_mirror, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL} },
+    };
+    mp_arg_val_t values[MP_ARRAY_SIZE(allowed)];
+    mp_arg_parse_all(n_args - 1, args + 1, kw_args, MP_ARRAY_SIZE(allowed), allowed, values);
+    mp_int_t interface = values[ARG_interface].u_int;
+    if (interface != CAMERA_INTERFACE_DVP && interface != CAMERA_INTERFACE_MIPI_CSI) {
+        mp_raise_ValueError(MP_ERROR_TEXT("invalid camera interface"));
+    }
+    machine_camera_obj_t *self = MP_OBJ_TO_PTR(args[0]);
+    (void)self; /* MIPI always uses OV5640, independently of the DVP model. */
+    CameraBoardSettings settings;
+    machine_camera_check_error(Camera_BoardGetSettings(interface, &settings));
+    mp_int_t width = values[ARG_width].u_obj == MP_OBJ_NULL
+        ? settings.width : mp_obj_get_int(values[ARG_width].u_obj);
+    mp_int_t height = values[ARG_height].u_obj == MP_OBJ_NULL
+        ? settings.height : mp_obj_get_int(values[ARG_height].u_obj);
+    mp_int_t fps = values[ARG_fps].u_obj == MP_OBJ_NULL
+        ? settings.fps : mp_obj_get_int(values[ARG_fps].u_obj);
+    if (width < 1 || width > UINT16_MAX || height < 1 || height > UINT16_MAX ||
+        fps < 0 || fps > UINT16_MAX) {
+        mp_raise_ValueError(MP_ERROR_TEXT("invalid camera configuration"));
+    }
+    settings.width = width;
+    settings.height = height;
+    settings.fps = fps;
+    if (values[ARG_mirror].u_obj != MP_OBJ_NULL) {
+        settings.mirror = values[ARG_mirror].u_obj == mp_const_none ? 0U :
+            (mp_obj_is_true(values[ARG_mirror].u_obj) ? 2U : 1U);
+    }
+    uint32_t err = Camera_BoardConfigure(interface, &settings);
+    if (err == FSP_ERR_INVALID_SIZE) {
+        mp_raise_ValueError(MP_ERROR_TEXT("unsupported camera size"));
+    }
+    machine_camera_check_error(err);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_KW(machine_camera_configure_obj, 1, machine_camera_configure);
+
+static mp_obj_t machine_camera_fps(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args)
+{
+    enum { ARG_interface, ARG_measured, ARG_interval_ms };
+    static const mp_arg_t allowed[] = {
+        { MP_QSTR_interface, MP_ARG_INT, {.u_int = CAMERA_INTERFACE_DVP} },
+        { MP_QSTR_measured, MP_ARG_KW_ONLY | MP_ARG_BOOL, {.u_bool = true} },
+        { MP_QSTR_interval_ms, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = 1000} },
+    };
+    mp_arg_val_t values[MP_ARRAY_SIZE(allowed)];
+    mp_arg_parse_all(n_args - 1, args + 1, kw_args, MP_ARRAY_SIZE(allowed), allowed, values);
+    mp_int_t interface = values[ARG_interface].u_int;
+    mp_int_t interval = values[ARG_interval_ms].u_int;
+    if ((interface != CAMERA_INTERFACE_DVP && interface != CAMERA_INTERFACE_MIPI_CSI) ||
+        interval < 100 || interval > 10000) {
+        mp_raise_ValueError(MP_ERROR_TEXT("invalid FPS query"));
+    }
+    float fps = 0;
+    uint32_t err = values[ARG_measured].u_bool
+        ? Camera_BoardMeasureFPS(interface, interval, &fps)
+        : Camera_BoardGetConfiguredFPS(interface, &fps);
+    machine_camera_check_error(err);
+    return mp_obj_new_float(fps);
+}
+static MP_DEFINE_CONST_FUN_OBJ_KW(machine_camera_fps_obj, 1, machine_camera_fps);
+
+static void machine_camera_status_put(mp_obj_t dict, qstr name, uint32_t value)
+{
+    mp_obj_dict_store(dict, MP_OBJ_NEW_QSTR(name), mp_obj_new_int_from_uint(value));
+}
+
+/* Snapshot the CSI/VIN hardware state without consuming a frame or altering
+ * the live camera session. Intended for MIPI 0-FPS bring-up diagnostics. */
+static mp_obj_t machine_camera_mipi_status(mp_obj_t self_in)
+{
+    (void)self_in;
+    if (!CameraDual_IsRunning() && !CameraMIPI_IsRunning()) {
+        mp_raise_OSError(MP_ENODEV);
+    }
+    OV5640_MIPIDiagnostics status = {0};
+    machine_camera_check_error(OV5640_GetMIPIDiagnostics(&status));
+    mp_obj_t result = mp_obj_new_dict(0);
+    machine_camera_status_put(result, MP_QSTR_frames, status.frames);
+    machine_camera_status_put(result, MP_QSTR_vin_notify, status.vin_notify);
+    machine_camera_status_put(result, MP_QSTR_vin_error_irq, status.vin_error_irq);
+    machine_camera_status_put(result, MP_QSTR_vin_fifo_overflow, status.vin_fifo_overflow);
+    machine_camera_status_put(result, MP_QSTR_vin_preclip_h_err, status.vin_preclip_h_err);
+    machine_camera_status_put(result, MP_QSTR_vin_preclip_v_err, status.vin_preclip_v_err);
+    machine_camera_status_put(result, MP_QSTR_vin_axi_err, status.vin_axi_err);
+    machine_camera_status_put(result, MP_QSTR_vin_resp_overflow, status.vin_resp_overflow);
+    machine_camera_status_put(result, MP_QSTR_vin_mc, status.vin_mc);
+    machine_camera_status_put(result, MP_QSTR_vin_fc, status.vin_fc);
+    machine_camera_status_put(result, MP_QSTR_vin_ms, status.vin_ms);
+    machine_camera_status_put(result, MP_QSTR_vin_ints, status.vin_ints);
+    machine_camera_status_put(result, MP_QSTR_vin_lc, status.vin_lc);
+    machine_camera_status_put(result, MP_QSTR_csi_mct3, status.csi_mct3);
+    machine_camera_status_put(result, MP_QSTR_csi_rxst, status.csi_rxst);
+    machine_camera_status_put(result, MP_QSTR_csi_vcst0, status.csi_vcst0);
+    machine_camera_status_put(result, MP_QSTR_csi_dlst0, status.csi_dlst0);
+    machine_camera_status_put(result, MP_QSTR_csi_dlst1, status.csi_dlst1);
+    machine_camera_status_put(result, MP_QSTR_csi_pmst, status.csi_pmst);
+    machine_camera_status_put(result, MP_QSTR_csi_mist, status.csi_mist);
+    machine_camera_status_put(result, MP_QSTR_phy_mode, status.phy_mode);
+    machine_camera_status_put(result, MP_QSTR_phy_power, status.phy_power);
+    machine_camera_status_put(result, MP_QSTR_phy_status, status.phy_status);
+    machine_camera_status_put(result, MP_QSTR_phy_enable, status.phy_enable);
+    machine_camera_status_put(result, MP_QSTR_csi_rx_irq_mask, status.csi_rx_irq_mask);
+    machine_camera_status_put(result, MP_QSTR_csi_lane_irq_mask0, status.csi_lane_irq_mask0);
+    machine_camera_status_put(result, MP_QSTR_csi_frame_events, status.csi_events[0]);
+    /* RX event indicates receiver activity, not a completed video frame. */
+    machine_camera_status_put(result, MP_QSTR_csi_rx_active_events, status.csi_events[0]);
+    machine_camera_status_put(result, MP_QSTR_csi_lane_events, status.csi_events[1]);
+    machine_camera_status_put(result, MP_QSTR_csi_vc_events, status.csi_events[2]);
+    return result;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(machine_camera_mipi_status_obj,
+    machine_camera_mipi_status);
+
+/* Explicit, synchronous HDMI frame presentation during a dual session.
+ * These do not start a background display task or borrow live DMA memory. */
+static mp_obj_t machine_camera_show(size_t n_args, const mp_obj_t *args)
+{
+    (void)args[0];
+    mp_int_t interface = n_args == 2 ? mp_obj_get_int(args[1])
+        : CAMERA_INTERFACE_MIPI_CSI;
+    if (interface != CAMERA_INTERFACE_DVP &&
+        interface != CAMERA_INTERFACE_MIPI_CSI) {
+        mp_raise_ValueError(MP_ERROR_TEXT("invalid camera interface"));
+    }
+    if (!CameraDual_IsRunning() && !(CameraMIPI_IsRunning() && interface == CAMERA_INTERFACE_MIPI_CSI)) {
+        mp_raise_OSError(MP_ENODEV);
+    }
+    if (machine_lcd_is_initialized()) {
+        mp_raise_OSError(MP_EBUSY);
+    }
+    machine_camera_check_error(CameraDual_ShowFrame(interface));
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(machine_camera_show_obj, 1, 2,
+    machine_camera_show);
+
+static mp_obj_t machine_camera_show_dual(mp_obj_t self_in)
+{
+    (void)self_in;
+    if (!CameraDual_IsRunning()) {
+        mp_raise_OSError(MP_ENODEV);
+    }
+    if (machine_lcd_is_initialized()) {
+        mp_raise_OSError(MP_EBUSY);
+    }
+    machine_camera_check_error(CameraDual_ShowBoth());
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(machine_camera_show_dual_obj,
+    machine_camera_show_dual);
+
+/* mirror(interface) reads the real register, mirror(interface, bool)
+ * changes only its horizontal mirror bits and returns the readback. */
+static mp_obj_t machine_camera_mirror(size_t n_args, const mp_obj_t *args)
+{
+    mp_int_t interface = mp_obj_get_int(args[1]);
+    if (interface != CAMERA_INTERFACE_DVP && interface != CAMERA_INTERFACE_MIPI_CSI) {
+        mp_raise_ValueError(MP_ERROR_TEXT("invalid camera interface"));
+    }
+    uint8_t value;
+    machine_camera_check_error(Camera_BoardMirror((CameraInterfaceEnum)interface,
+        n_args == 3, n_args == 3 && mp_obj_is_true(args[2]), &value));
+    return mp_obj_new_int_from_uint(value);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(machine_camera_mirror_obj, 2, 3,
+    machine_camera_mirror);
 
 /* Without an interface, snapshot() returns one CameraFrame from single-camera
  * HDMI preview. With DVP/MIPI, retain the existing dual-mode tuple result.
@@ -249,12 +447,14 @@ static mp_obj_t machine_camera_snapshot(size_t n_args, const mp_obj_t *args)
             mp_raise_ValueError(MP_ERROR_TEXT("invalid camera interface"));
         }
         s_dual_mode = true;
-        if (!CameraDual_IsRunning()) {
+        if (!CameraDual_IsRunning() && !(CameraMIPI_IsRunning() && interface == CAMERA_INTERFACE_MIPI_CSI)) {
             machine_camera_check_error(FSP_ERR_NOT_OPEN);
         }
     }
-    size_t width = interface == CAMERA_INTERFACE_DVP ? 640U : 1024U;
-    size_t height = interface == CAMERA_INTERFACE_DVP ? 480U : 600U;
+    CameraBoardSettings settings;
+    machine_camera_check_error(Camera_BoardGetSettings(interface, &settings));
+    size_t width = settings.width;
+    size_t height = settings.height;
     size_t bytes = width * height * 2U;
     /* Allocate the finalisable Python wrapper first, before RTOS memory.
      * No Python allocation or exception may intervene between allocating
@@ -316,6 +516,9 @@ uint32_t machine_camera_stop_all(void)
     if (CameraDual_IsActive()) {
         return CameraDual_Stop();
     }
+    if (CameraMIPI_IsActive()) {
+        return CameraMIPI_Stop();
+    }
     if (CameraPreview_IsRunning()) {
         CameraPreview_RequestStop();
         TickType_t begin = xTaskGetTickCount();
@@ -333,7 +536,7 @@ uint32_t machine_camera_stop_all(void)
 static mp_obj_t machine_camera_stop(mp_obj_t self_in)
 {
     (void)self_in;
-    if (CameraDual_IsActive()) {
+    if (CameraDual_IsActive() || CameraMIPI_IsActive()) {
         s_dual_mode = true;
     }
     machine_camera_check_error(machine_camera_stop_all());
@@ -344,7 +547,8 @@ static MP_DEFINE_CONST_FUN_OBJ_1(machine_camera_stop_obj, machine_camera_stop);
 static mp_obj_t machine_camera_is_running(mp_obj_t self_in)
 {
     (void)self_in;
-    return mp_obj_new_bool(CameraPreview_IsRunning() || CameraDual_IsRunning());
+    return mp_obj_new_bool(CameraPreview_IsRunning() || CameraDual_IsRunning() ||
+        CameraMIPI_IsRunning());
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(machine_camera_is_running_obj, machine_camera_is_running);
 
@@ -360,13 +564,20 @@ static MP_DEFINE_CONST_FUN_OBJ_1(machine_camera_last_error_obj, machine_camera_l
 static const mp_rom_map_elem_t machine_camera_locals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR_DVP), MP_ROM_INT(CAMERA_INTERFACE_DVP) },
     { MP_ROM_QSTR(MP_QSTR_MIPI), MP_ROM_INT(CAMERA_INTERFACE_MIPI_CSI) },
+    { MP_ROM_QSTR(MP_QSTR_configure), MP_ROM_PTR(&machine_camera_configure_obj) },
     { MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&machine_camera_stop_obj) },
+    { MP_ROM_QSTR(MP_QSTR_fps), MP_ROM_PTR(&machine_camera_fps_obj) },
     { MP_ROM_QSTR(MP_QSTR_init), MP_ROM_PTR(&machine_camera_start_obj) },
     { MP_ROM_QSTR(MP_QSTR_is_running), MP_ROM_PTR(&machine_camera_is_running_obj) },
     { MP_ROM_QSTR(MP_QSTR_last_error), MP_ROM_PTR(&machine_camera_last_error_obj) },
+    { MP_ROM_QSTR(MP_QSTR_mipi_status), MP_ROM_PTR(&machine_camera_mipi_status_obj) },
+    { MP_ROM_QSTR(MP_QSTR_mirror), MP_ROM_PTR(&machine_camera_mirror_obj) },
     { MP_ROM_QSTR(MP_QSTR_snapshot), MP_ROM_PTR(&machine_camera_snapshot_obj) },
+    { MP_ROM_QSTR(MP_QSTR_show), MP_ROM_PTR(&machine_camera_show_obj) },
+    { MP_ROM_QSTR(MP_QSTR_show_dual), MP_ROM_PTR(&machine_camera_show_dual_obj) },
     { MP_ROM_QSTR(MP_QSTR_start), MP_ROM_PTR(&machine_camera_start_obj) },
     { MP_ROM_QSTR(MP_QSTR_start_dual), MP_ROM_PTR(&machine_camera_start_dual_obj) },
+    { MP_ROM_QSTR(MP_QSTR_start_mipi), MP_ROM_PTR(&machine_camera_start_mipi_obj) },
     { MP_ROM_QSTR(MP_QSTR_stop), MP_ROM_PTR(&machine_camera_stop_obj) },
 };
 static MP_DEFINE_CONST_DICT(machine_camera_locals_dict, machine_camera_locals_dict_table);

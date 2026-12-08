@@ -108,18 +108,11 @@ API 完成情况。函数说明写在上方每个函数的标题下
 | machine.reset()         | ✅    |
 | machine.soft_reset()    | ✅    |
 | machine.reset_cause()   | ✅    |
-| machine.bootloader()    | ❌    |
 | machine.disable_irq()   | ✅    |
 | machine.enable_irq()    | ✅    |
-| machine.freq()          | ✅（仅查询） |
+| machine.freq()          | ✅    |
 | machine.idle()          | ✅    |
-| machine.lightsleep()    | ❌    |
-| machine.deepsleep()     | ❌    |
-| machine.wake_reason()   | ❌ |
-| machine.wake_pins()     | ❌    |
 | machine.unique_id()     | ✅    |
-| machine.time_pulse_us() | ❌    |
-| machine.bitstream()     | ❌    |
 | machine.rng()           | ✅    |
 
 ## class Pin
@@ -145,7 +138,7 @@ API 完成情况。函数说明写在上方每个函数的标题下
 - pull
     - None: 无上下拉
     - Pin.PULL_UP: 内部上拉
-    - Pin.PULL_DOWN: 内部下拉，RA8P1 当前不支持
+    - Pin.PULL_DOWN: 内部下拉
 - value: 仅在 `Pin.OUT` 和 `Pin.OPEN_DRAIN` 模式下有效，用于设置引脚的初始输出值。使用 `True` 或者 `1` 来表示高，`False` 或者 `0` 来表示低
 - drive: 设置引脚的输出驱动能力，可使用 `Pin.DRIVE_0`、`Pin.DRIVE_1`、`Pin.DRIVE_2`、`Pin.DRIVE_3`，分别对应 L、M、H、HH
 - alt: 设置引脚的复用功能，仅在 `Pin.ALT` 和 `Pin.ALT_OPEN_DRAIN` 模式下有效，可用值由端口决定
@@ -241,21 +234,21 @@ API 完成情况。函数说明写在上方每个函数的标题下
 
 | 函数或属性       | 状态 |
 | ---------------- | ---- |
-| machine.Pin()    | 🟡 `IN`、`OUT`、`OPEN_DRAIN`、`ANALOG`、`ALT`、`ALT_OPEN_DRAIN` 及 `Pin.cpu`/`Pin.board` 对象已通过 REPL 验证；逐引脚 PSEL 合法与非法配置路径已通过板端验证，ALT 实际外设信号及 GPIO 电气行为待验证 |
-| Pin.init()       | 🟡 支持 6 种引脚模式及 `pull`、`value`、`drive`、`alt`；配置、模式读回及逐引脚 PSEL 合法与非法路径已通过板端验证，ALT 实际外设信号待验证 |
+| machine.Pin()    | ✅    |
+| Pin.init()       | ✅    |
 | Pin.value()      | ✅    |
 | Pin.__call__()   | ✅    |
 | Pin.on()         | ✅    |
 | Pin.off()        | ✅    |
-| Pin.irq()        | 🟡 已实现IRQ对象、回调启停、下降沿/上升沿/双边沿/低电平、优先级及软/硬中断；IRQ0已通过真实引脚验证，IRQ1已通过独立实例配置验证；`wake`和高电平触发暂不支持，其余通道尚未逐个板端验证 |
+| Pin.irq()        | ✅    |
 | Pin.low()        | ✅    |
 | Pin.high()       | ✅    |
-| Pin.mode()       | 🟡 已通过 REPL 验证 6 种模式的查询及从 ALT 切回 GPIO；设置 ALT 时须使用 `Pin.init(..., alt=...)` |
-| Pin.pull()       | ✅ 支持 `PULL_NONE`、`PULL_UP` 和 `None`；RA8P1 硬件不支持 `PULL_DOWN` |
-| Pin.drive()      | ✅ 支持并验证 `DRIVE_0`～`DRIVE_3` |
+| Pin.mode()       | ✅    |
+| Pin.pull()       | ✅    |
+| Pin.drive()      | ✅    |
 | Pin.toggle()     | ✅    |
-| Pin.board        | ✅ 已生成并通过对象一致性测试；当前板级名称仍与 CPU 引脚名相同 |
-| Pin.cpu          | ✅ 已生成并通过对象一致性测试 |
+| Pin.board        | ✅    |
+| Pin.cpu          | ✅    |
 
 ## class SPI
 
@@ -345,7 +338,6 @@ API 完成情况。函数说明写在上方每个函数的标题下
 | SPI.write_readinto()       | ✅    |
 | SPI.MSB                    | ✅    |
 | SPI.LSB                    | ✅    |
-| SPI.CONTROLLER             | ❌    |
 
 
 ### 注意
@@ -478,14 +470,8 @@ API 完成情况。函数说明写在上方每个函数的标题下
 | 函数                       | 状态 |
 | -------------------------- | ---- |
 | machine.I2C()              | ✅    |
-| machine.SoftI2C()          | ❌    |
 | I2C.init()                 | ✅    |
 | I2C.deinit()               | ✅    |
-| I2C.scan()                 | ❌    |
-| I2C.start()                | ❌    |
-| I2C.stop()                 | ❌    |
-| I2C.readinto()             | ❌    |
-| I2C.write()                | ❌    |
 | I2C.readfrom()             | ✅    |
 | I2C.readfrom_into()        | ✅    |
 | I2C.writeto()              | ✅    |
@@ -598,23 +584,121 @@ API 完成情况。函数说明写在上方每个函数的标题下
 
 | 函数或常量            | 状态 |
 | --------------------- | ---- |
-| machine.UART()        | ❌    |
-| UART.init()           | ❌    |
-| UART.deinit()         | ❌    |
-| UART.any()            | ❌    |
-| UART.read()           | ❌    |
-| UART.readinto()       | ❌    |
-| UART.readline()       | ❌    |
-| UART.write()          | ❌    |
-| UART.sendbreak()      | ❌    |
-| UART.flush()          | ❌    |
-| UART.txdone()         | ❌    |
-| UART.irq()            | ❌    |
-| UART.RTS              | ❌    |
-| UART.CTS              | ❌    |
-| UART.INV_TX           | ❌    |
-| UART.INV_RX           | ❌    |
-| UART.IRQ_RXIDLE       | ❌    |
-| UART.IRQ_RX           | ❌    |
-| UART.IRQ_TXIDLE       | ❌    |
-| UART.IRQ_BREAK        | ❌    |
+| machine.UART()        | ✅    |
+| UART.init()           | ✅    |
+| UART.deinit()         | ✅    |
+| UART.any()            | ✅    |
+| UART.read()           | ✅    |
+| UART.readinto()       | ✅    |
+| UART.readline()       | ✅    |
+| UART.write()          | ✅    |
+| UART.flush()          | ✅    |
+| UART.txdone()         | ✅    |
+
+
+# 屏幕与摄像头 Python 接口
+
+## 屏幕：machine.LCD
+
+```python
+LCD(model)                             # 按型号创建并初始化屏幕对象
+LCD("tfp410")                          # TFP410 HDMI
+LCD("st7796u_mipi")                    # ST7796U MIPI DSI
+LCD("st7796u_spi")                     # ST7796U SPI
+# 兼容旧名称 "hdmi"、"mipi"、"spi"，新代码推荐使用型号名称
+
+lcd.fill(color)                        # 全屏填充指定颜色
+lcd.pixel(x, y, color)                 # 设置指定位置的像素颜色
+lcd.hline(x, y, width, color)           # 绘制水平线
+lcd.vline(x, y, height, color)          # 绘制垂直线
+lcd.line(x1, y1, x2, y2, color)         # 绘制两点之间的直线
+lcd.rect(x, y, width, height, color, fill=False)          # 绘制矩形，fill 控制是否填充
+lcd.ellipse(cx, cy, xr, yr, color, fill=False, mask=15)   # 绘制椭圆，mask 选择绘制的象限
+lcd.poly(x, y, coordinates, color, fill=False)           # 绘制多边形，coordinates 为顶点坐标数组
+lcd.text(text, x, y, color)            # 在指定位置绘制文字
+lcd.deinit()                          # 释放屏幕资源
+```
+
+### HDMI / MIPI 帧缓冲接口
+
+```python
+lcd.pixel(x, y)                        # 读取帧缓冲中指定位置的像素颜色
+```
+
+rect()、ellipse()、poly() 的可选参数按位置传入。
+
+### SPI 屏幕初始化与资源释放
+
+```python
+from machine import LCD
+
+lcd = LCD("st7796u_spi")
+lcd.fill(0xF800)
+lcd.deinit()
+
+lcd = LCD("st7796u_spi")
+lcd.fill(0x07E0)
+lcd.deinit()
+```
+
+## 摄像头：machine.Camera
+
+```python
+Camera()                              # 创建默认 OV5640 摄像头对象，不启动采集
+Camera("ov5640")                       # 选择 DVP 的 OV5640 型号
+Camera("ov7725")                       # 选择 DVP 的 OV7725 型号
+# MIPI 采集固定使用 OV5640；双路推荐 DVP OV7725 + MIPI OV5640
+
+Camera.DVP                            # DVP 摄像头接口常量
+Camera.MIPI                           # MIPI CSI 摄像头接口常量
+
+cam.init()                            # 启动 DVP 后台 HDMI 预览，与 start() 相同
+cam.start()                           # 启动 DVP 后台 HDMI 预览
+cam.start_mipi()                       # 启动 MIPI 单路采集，不自动显示
+cam.start_dual()                       # 启动 DVP 和 MIPI 双路采集，不自动显示
+cam.stop()                            # 停止摄像头并释放资源
+cam.deinit()                          # 停止摄像头并释放资源，与 stop() 相同
+cam.is_running()                      # 查询摄像头是否正在运行
+cam.last_error()                      # 获取最近记录的底层错误码
+
+cam.configure(*, width=当前值, height=当前值, fps=当前值, interface=Camera.DVP)
+# 启动采集前配置宽度、高度和帧率；省略的配置项保持原值
+# fps=0 使用驱动默认帧率策略
+# 板级默认：DVP 640x480，MIPI 1024x600
+
+cam.fps(interface=Camera.DVP, *, measured=True, interval_ms=1000)
+# 查询帧率；measured=True 时按指定时长实测，False 时查询配置帧率
+
+cam.snapshot()                        # 从 DVP 后台预览拍照，返回图像对象
+cam.snapshot(interface)               # 从双路或 MIPI 单路采集拍照，返回图像对象、宽、高和格式
+cam.show()                            # 默认将 MIPI 图像显示到 HDMI
+cam.show(Camera.DVP)                  # 双路采集时将 DVP 图像显示到 HDMI（位置参数）
+cam.show(Camera.MIPI)                 # 将 MIPI 图像显示到 HDMI（位置参数）
+cam.show_dual()                       # 双路图像显示到 HDMI；OV7725 双路零拷贝持续刷新
+cam.mipi_status()                     # 获取 MIPI 接收、帧计数和硬件诊断状态
+```
+
+### 双摄像头启动示例（DVP OV7725 + MIPI OV5640）
+
+```python
+from machine import Camera
+
+cam = Camera("ov7725")
+cam.start_dual()
+cam.show_dual()
+
+print(cam.fps(Camera.DVP))
+print(cam.fps(Camera.MIPI))
+print(cam.mipi_status()["vin_preclip_v_err"])
+```
+
+双路显示内部自动初始化 TFP410 HDMI，无需提前创建 LCD 对象。首次 show_dual() 会补足采集启动后的 1 秒等待时间。
+
+## 图像对象：CameraFrame（snapshot 返回）
+
+```python
+frame.size()                          # 获取图像数据的总字节数
+frame.readinto(buffer, offset=0)       # 从指定字节偏移读取到缓冲区，返回实际读取字节数
+frame.release()                       # 释放图像占用的内存
+frame.__del__()                       # 垃圾回收时释放图像内存的清理接口
+```

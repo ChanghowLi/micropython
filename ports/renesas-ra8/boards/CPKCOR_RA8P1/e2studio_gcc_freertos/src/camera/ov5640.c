@@ -6,6 +6,7 @@
 
 #include <inttypes.h>
 #include <math.h>
+#include <stdio.h>
 
 #include "hal_data.h"
 #include "i2c.h"
@@ -31,6 +32,11 @@ void OV5640_SelectAddress(uint8_t address)
 #define __OV5640_DEBUG	1
 #endif
 
+#ifndef OV5640_TRACE
+#define OV5640_TRACE 0
+#endif
+#define OV5640_TRACE_PRINT(...) do { if (OV5640_TRACE) printf(__VA_ARGS__); } while (0)
+
 #define MIPI_CSI_CALLBACK		MIPI_CSI_Callback
 /* 新板（2026-06-15） 修改为 BSP_IO_PORT_00_PIN_15
  * 旧板要使用需改为 BSP_IO_PORT_04_PIN_11 */
@@ -50,7 +56,25 @@ void OV5640_SelectAddress(uint8_t address)
 #define OV5640_MIPI_SCLK_ROOT_DIV	2   /* REG 0x3108[1:0] */
 
 /* MIPI lane 数须与传感器及 CSI 接收端一致；RA8P1 数据手册表 2.96 的每 lane 位速率范围。 */
-#define OV5640_MIPI_LANE_COUNT		2U
+#ifndef OV5640_MIPI_LANE_COUNT
+#define OV5640_MIPI_LANE_COUNT        2U /* Restore baseline two-lane mode. */
+#endif
+#ifndef OV5640_MIPI_ORIGINAL_SEQUENCE
+#define OV5640_MIPI_ORIGINAL_SEQUENCE 1
+#endif
+#if OV5640_MIPI_LANE_COUNT == 1U
+#define OV5640_MIPI_IO_PREP           0x24U
+#define OV5640_MIPI_IO_STREAM         0x25U
+#define OV5640_MIPI_PLL_DIV_INIT      0x11U
+#define OV5640_MIPI_PERIOD_INIT       0x2BU
+#elif OV5640_MIPI_LANE_COUNT == 2U
+#define OV5640_MIPI_IO_PREP           0x44U
+#define OV5640_MIPI_IO_STREAM         0x45U
+#define OV5640_MIPI_PLL_DIV_INIT      0x12U
+#define OV5640_MIPI_PERIOD_INIT       0x10U
+#else
+#error "OV5640 supports one or two MIPI data lanes"
+#endif
 #define OV5640_MIPI_LANE_RATE_MAX_BPS	720000000U
 #define OV5640_MIPI_LANE_RATE_MIN_BPS	80000000U
 
@@ -399,6 +423,187 @@ static const uint8_t sc_auto_focus_firmware[] = {
     0x0C, 0x98, 0x8F, 0x82, 0x8E, 0x83, 0x75, 0xF0, 0x04, 0xED, 0x02, 0x06, 0xA5,
 };
 
+#if OV5640_MIPI_LANE_COUNT == 2U
+/* Register values from Renesas cpk_examples, CPK-RA8P1 OV5640 MIPI example. */
+/*
+https://raw.githubusercontent.com/renesas/cpk_examples/main/cpk_ra8p1/ov5640_mipi_cpk_ra8p1_ep/e2studio_llvm/src/camera/ov5640.c
+ */
+static const struct OV5640_Reg sc_init_table_mipi[] = {
+    {0x3008U, 0x42U},
+    {0x3103U, 0x13U},
+    {0x3103U, 0x03U},
+    {0x3000U, 0x00U},
+    {0x3004U, 0xFFU},
+    {0x3002U, 0x1CU},
+    {0x3006U, 0xC3U},
+    {0x300EU, 0x45U},
+    {0x302EU, 0x08U},
+    {0x3034U, 0x18U},
+    {0x501FU, 0x00U},
+    {0x4300U, 0x32U},
+    {0x3618U, 0x00U},
+    {0x3612U, 0x29U},
+    {0x3709U, 0x52U},
+    {0x370cU, 0x03U},
+    {0x3820U, 0x40U},
+    {0x3821U, 0x01U},
+    {0x3630U, 0x36U},
+    {0x3631U, 0x0eU},
+    {0x3632U, 0xe2U},
+    {0x3633U, 0x12U},
+    {0x3621U, 0xe0U},
+    {0x3704U, 0xa0U},
+    {0x3703U, 0x5aU},
+    {0x3715U, 0x78U},
+    {0x3717U, 0x01U},
+    {0x370bU, 0x60U},
+    {0x3705U, 0x1aU},
+    {0x3905U, 0x02U},
+    {0x3906U, 0x10U},
+    {0x3901U, 0x0aU},
+    {0x3731U, 0x12U},
+    {0x3600U, 0x08U},
+    {0x3601U, 0x33U},
+    {0x302dU, 0x60U},
+    {0x3620U, 0x52U},
+    {0x371bU, 0x20U},
+    {0x471cU, 0x50U},
+    {0x3a13U, 0x43U},
+    {0x3a18U, 0x00U},
+    {0x3a19U, 0xf8U},
+    {0x3635U, 0x13U},
+    {0x3636U, 0x03U},
+    {0x3634U, 0x40U},
+    {0x3622U, 0x01U},
+    {0x4001U, 0x02U},
+    {0x4004U, 0x02U},
+    {0x4005U, 0x1AU},
+    {0x5001U, 0xA3U},
+    {0x3503U, 0x07U},
+    {0x3500U, 0x00U},
+    {0x3501U, 0xFFU},
+    {0x3502U, 0x00U},
+    {0x350AU, 0x00U},
+    {0x350BU, 0x20U},
+    {0x3A0FU, 0x30U},
+    {0x3A10U, 0x28U},
+    {0x3A1BU, 0x30U},
+    {0x3A1EU, 0x26U},
+    {0x3A11U, 0x60U},
+    {0x3A1FU, 0x14U},
+    {0x3a18U, 0x00U},
+    {0x3a19U, 0x7cU},
+    {0x3406U, 0x00U},
+    {0x3400U, 0x07U},
+    {0x3401U, 0x70U},
+    {0x3402U, 0x04U},
+    {0x3403U, 0x00U},
+    {0x3404U, 0x05U},
+    {0x3505U, 0xC0U},
+    {0x5480U, 0x01U},
+    {0x5481U, 0x08U},
+    {0x5482U, 0x14U},
+    {0x5483U, 0x28U},
+    {0x5484U, 0x51U},
+    {0x5485U, 0x65U},
+    {0x5486U, 0x71U},
+    {0x5487U, 0x7dU},
+    {0x5488U, 0x87U},
+    {0x5489U, 0x91U},
+    {0x548aU, 0x9aU},
+    {0x548bU, 0xaaU},
+    {0x548cU, 0xb8U},
+    {0x548dU, 0xcdU},
+    {0x548eU, 0xddU},
+    {0x548fU, 0xeaU},
+    {0x5490U, 0x1dU},
+    {0x5580U, 0x06U},
+    {0x5583U, 0x40U},
+    {0x5584U, 0x10U},
+    {0x5589U, 0x10U},
+    {0x558AU, 0x00U},
+    {0x558BU, 0xf8U},
+    {0x5800U, 0x23U},
+    {0x5801U, 0x14U},
+    {0x5802U, 0x0fU},
+    {0x5803U, 0x0fU},
+    {0x5804U, 0x12U},
+    {0x5805U, 0x26U},
+    {0x5806U, 0x0cU},
+    {0x5807U, 0x08U},
+    {0x5808U, 0x05U},
+    {0x5809U, 0x05U},
+    {0x580aU, 0x08U},
+    {0x580bU, 0x0dU},
+    {0x580cU, 0x08U},
+    {0x580dU, 0x03U},
+    {0x580eU, 0x00U},
+    {0x580fU, 0x00U},
+    {0x5810U, 0x03U},
+    {0x5811U, 0x09U},
+    {0x5812U, 0x07U},
+    {0x5813U, 0x03U},
+    {0x5814U, 0x00U},
+    {0x5815U, 0x01U},
+    {0x5816U, 0x03U},
+    {0x5817U, 0x08U},
+    {0x5818U, 0x0dU},
+    {0x5819U, 0x08U},
+    {0x581aU, 0x05U},
+    {0x581bU, 0x06U},
+    {0x581cU, 0x08U},
+    {0x581dU, 0x0eU},
+    {0x581eU, 0x29U},
+    {0x581fU, 0x17U},
+    {0x5820U, 0x11U},
+    {0x5821U, 0x11U},
+    {0x5822U, 0x15U},
+    {0x5823U, 0x28U},
+    {0x5824U, 0x46U},
+    {0x5825U, 0x26U},
+    {0x5826U, 0x08U},
+    {0x5827U, 0x26U},
+    {0x5828U, 0x64U},
+    {0x5829U, 0x26U},
+    {0x582aU, 0x24U},
+    {0x582bU, 0x22U},
+    {0x582cU, 0x24U},
+    {0x582dU, 0x24U},
+    {0x582eU, 0x06U},
+    {0x582fU, 0x22U},
+    {0x5830U, 0x40U},
+    {0x5831U, 0x42U},
+    {0x5832U, 0x24U},
+    {0x5833U, 0x26U},
+    {0x5834U, 0x24U},
+    {0x5835U, 0x22U},
+    {0x5836U, 0x22U},
+    {0x5837U, 0x26U},
+    {0x5838U, 0x44U},
+    {0x5839U, 0x24U},
+    {0x583aU, 0x26U},
+    {0x583bU, 0x28U},
+    {0x583cU, 0x42U},
+    {0x583dU, 0xCEU},
+    {0x5000U, 0xA7U},
+    {0x3820U, 0x40U},
+    {0x3821U, 0x06U}, /* Reverse horizontal readout; sensor and ISP mirror. */
+    {0x3814U, 0x31U},
+    {0x3815U, 0x31U},
+    {0x3803U, 0x04U},
+    {0x3808U, 0x04U},
+    {0x3809U, 0x00U},
+    {0x380AU, 0x02U},
+    {0x380BU, 0x58U},
+    {0x460CU, 0x22U},
+    {0x4837U, 0x10U},
+    {0x3824U, 0x02U},
+    {0x5001U, 0xA3U},
+    {0x503DU, 0x00U},
+    {0x4741U, 0x00U},
+};
+#else
+
 static const struct OV5640_Reg sc_init_table_mipi[] = {
 	/* Power down */
 	{0x3008, 0x42},
@@ -407,11 +612,11 @@ static const struct OV5640_Reg sc_init_table_mipi[] = {
 	{0x3002, 0x1C},
 	{0x3004, 0xFF},
 	{0x3006, 0xC3},
-	{0x300E, 0x45},
+	{0x300E, OV5640_MIPI_IO_STREAM},
 	{0x302D, 0x60},
 	{0x302E, 0x08},
 	{0x3034, 0x18},
-	{0x3035, 0x12},
+	{0x3035, OV5640_MIPI_PLL_DIV_INIT},
 	{0x3036, 0x7B},
 	{0x3037, 0x08},
 	/* SCCB control */
@@ -470,7 +675,7 @@ static const struct OV5640_Reg sc_init_table_mipi[] = {
 	{0x471C, 0x50},
 	{0x4741, 0x00},
 	/* MIPI control */
-	{0x4837, 0x10},
+	{0x4837, OV5640_MIPI_PERIOD_INIT},
 	/* ISP top control */
 	{0x5000, 0xA7},
 	{0x5001, 0xA3},
@@ -589,6 +794,8 @@ static const struct OV5640_Reg sc_init_table_mipi[] = {
 	{0x3905, 0x02},
 	{0x3906, 0x10},
 };
+
+#endif
 
 // https://github.com/ArduCAM/Arduino/blob/master/ArduCAM/ov5640_regs.h
 static const struct OV5640_Reg sc_init_table_dvp[] = {
@@ -964,6 +1171,22 @@ static uint16_t s_vin_current_width;
 static CameraResolutionEnum s_vin_resolution;
 static volatile bool s_vin_capture_ready;
 static volatile uint32_t s_vin_capture_cnt;
+static void (*volatile s_vin_frame_hook)(uint8_t slot, uint32_t count);
+
+void OV5640_SetMIPIFrameHook(void (*hook)(uint8_t slot, uint32_t count))
+{
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    s_vin_frame_hook = hook;
+    __DMB();
+    __set_PRIMASK(primask);
+}
+static volatile uint32_t s_vin_notify_cnt;
+static volatile uint32_t s_vin_error_irq_cnt;
+static volatile uint32_t s_mipi_csi_event_cnt[5];
+static volatile uint32_t s_mipi_lane_latched[2];
+static volatile uint32_t s_mipi_power_latched;
+static volatile uint32_t s_mipi_vc_latched;
 
 #if CAMERA_EN_DVP
 static ceu_capture_format_t s_ceu_capture_format;
@@ -988,7 +1211,7 @@ static mipi_csi_cfg_t s_mipi_csi_cfg;
 
 static bool calcSysclk(const struct OV5640_ClockConfig *clock_cfg, uint32_t xclk, uint32_t *vco, uint32_t *sclk);
 static void hardReset(CameraInterfaceEnum interface);
-static void pinConfig(CameraInterfaceEnum interface);
+static uint32_t pinConfig(CameraInterfaceEnum interface);
 static bool readClockConfig(struct OV5640_ClockConfig *clock_cfg);
 static bool selectDVPClock(uint32_t target_sclk, struct OV5640_ClockConfig *clock_cfg);
 static bool selectMIPIClock(uint32_t target_sclk, struct OV5640_ClockConfig *clock_cfg, uint32_t *p_sclk_min, uint32_t *p_sclk_max);
@@ -1111,6 +1334,25 @@ uint32_t OV5640_GetCalFPS(CameraInterfaceEnum interface, float *fps)
 	return FSP_SUCCESS;
 }
 
+/* Extend vertical blanking only. Do not change the validated CSI lane
+ * rate, PLL, HTS or active image dimensions. Call before capture start. */
+uint32_t OV5640_SetMIPIFrameLength(uint16_t lines)
+{
+    if (s_vin_capture_start) return FSP_ERR_IN_USE;
+    if (lines < 1095U) return FSP_ERR_INVALID_ARGUMENT;
+    uint32_t err;
+    uint8_t high = 0U, low = 0U;
+    IIC_WRITE_CHECK(0x380E, (uint8_t)(lines >> 8));
+    IIC_WRITE_CHECK(0x380F, (uint8_t)lines);
+    IIC_READ_CHECK(0x380E, &high);
+    IIC_READ_CHECK(0x380F, &low);
+    if (((uint16_t)high << 8 | low) != lines) return FSP_ERR_INVALID_DATA;
+    float fps = 0.0f;
+    err = OV5640_GetCalFPS(CAMERA_INTERFACE_MIPI_CSI, &fps);
+    if (err == FSP_SUCCESS) s_vin_current_fps = (uint16_t)roundf(fps);
+    return err;
+}
+
 uint32_t OV5640_GetCaptueCnt(CameraInterfaceEnum interface, uint32_t *cnt)
 {
 	IS_INVALID_POINT(cnt);
@@ -1155,6 +1397,82 @@ uint32_t OV5640_GetMIPIErrorCnt(CameraMIPIErrrorCountType *err_cnt)
 
 	return 0;
 }
+
+uint32_t OV5640_GetMIPIDiagnostics(OV5640_MIPIDiagnostics *status)
+{
+    if (status == NULL) {
+        return FSP_ERR_INVALID_POINTER;
+    }
+#if CAMERA_EN_MIPI
+    if (s_vin_inst_ctrl == NULL || !s_vin_inst_ctrl->open) {
+        return FSP_ERR_NOT_OPEN;
+    }
+    status->frames = s_vin_capture_cnt;
+    status->vin_notify = s_vin_notify_cnt;
+    status->vin_error_irq = s_vin_error_irq_cnt;
+    status->vin_fifo_overflow = s_mipi_error_count.fifo_overflow;
+    status->vin_preclip_h_err = s_mipi_error_count.preclip_h_err;
+    status->vin_preclip_v_err = s_mipi_error_count.preclip_v_err;
+    status->vin_axi_err = s_mipi_error_count.axi_err;
+    status->vin_resp_overflow = s_mipi_error_count.resp_overflow;
+    status->vin_mc = R_VIN->MC;
+    status->vin_fc = R_VIN->FC;
+    status->vin_ms = R_VIN->MS;
+    status->vin_ints = R_VIN->INTS;
+    status->vin_lc = R_VIN->LC;
+    status->csi_mct3 = R_MIPI_CSI->MCT3;
+    status->csi_rxst = R_MIPI_CSI->RXST;
+    status->csi_vcst0 = R_MIPI_CSI->VCST0;
+    status->csi_dlst0 = R_MIPI_CSI->DLST0;
+    status->csi_dlst1 = R_MIPI_CSI->DLST1;
+    status->csi_pmst = R_MIPI_CSI->PMST;
+    status->csi_mist = R_MIPI_CSI->MIST;
+    status->phy_mode = R_MIPI_PHY->DPHYMDC;
+    status->phy_power = R_MIPI_PHY->DPHYPWRCR;
+    status->phy_status = R_MIPI_PHY->DPHYSFR;
+    status->phy_enable = R_MIPI_PHY->DPHYOCR;
+    status->csi_rx_irq_mask = R_MIPI_CSI->RXIE;
+    status->csi_lane_irq_mask0 = R_MIPI_CSI->DLIE0;
+    OV5640_TRACE_PRINT("MIPI_PHY REF=%08lX TIM1=%08lX TIM2=%08lX TIM3=%08lX TIM4=%08lX TIM5=%08lX TIM6=%08lX\r\n",
+           (unsigned long)R_MIPI_PHY->DPHYREFCR, (unsigned long)R_MIPI_PHY->DPHYTIM1,
+           (unsigned long)R_MIPI_PHY->DPHYTIM2, (unsigned long)R_MIPI_PHY->DPHYTIM3,
+           (unsigned long)R_MIPI_PHY->DPHYTIM4, (unsigned long)R_MIPI_PHY->DPHYTIM5,
+           (unsigned long)R_MIPI_PHY->DPHYTIM6);
+    OV5640_TRACE_PRINT("MIPI_LATCH DL0=%08lX DL1=%08lX PM=%08lX PM_EVENTS=%lu DLIE0=%08lX DLIE1=%08lX PMIE=%08lX\r\n",
+           (unsigned long)s_mipi_lane_latched[0], (unsigned long)s_mipi_lane_latched[1],
+           (unsigned long)s_mipi_power_latched, (unsigned long)s_mipi_csi_event_cnt[MIPI_CSI_EVENT_POWER],
+           (unsigned long)R_MIPI_CSI->DLIE0, (unsigned long)R_MIPI_CSI->DLIE1,
+           (unsigned long)R_MIPI_CSI->PMIE);
+    OV5640_TRACE_PRINT("MIPI_VC VC0=%08lX VCIE0=%08lX PMST_RAW=%08lX MCT2=%08lX DTEL=%08lX\r\n",
+           (unsigned long)s_mipi_vc_latched, (unsigned long)R_MIPI_CSI->VCIE0,
+           (unsigned long)R_MIPI_CSI->PMST, (unsigned long)R_MIPI_CSI->MCT2,
+           (unsigned long)R_MIPI_CSI->DTEL);
+    for (uint32_t i = 0U; i < 5U; i++) {
+        status->csi_events[i] = s_mipi_csi_event_cnt[i];
+    }
+    return FSP_SUCCESS;
+#else
+    return FSP_ERR_UNSUPPORTED;
+#endif
+}
+
+#if CAMERA_EN_MIPI
+/* Read receiver registers only after VIN/CSI Open has enabled module clocks. */
+static void mipiLogStage(const char *stage)
+{
+    uint32_t pmst = R_MIPI_CSI->PMST;
+    uint32_t rxst = R_MIPI_CSI->RXST;
+    uint32_t dl0 = R_MIPI_CSI->DLST0;
+    uint32_t dl1 = R_MIPI_CSI->DLST1;
+    OV5640_TRACE_PRINT("MIPI_STAGE %s: PMST=%08lX RXST=%08lX DL0=%08lX DL1=%08lX\r\n",
+           stage, (unsigned long)pmst, (unsigned long)rxst,
+           (unsigned long)dl0, (unsigned long)dl1);
+    OV5640_TRACE_PRINT("  MCT0=%08lX MCT3=%08lX PHY=%08lX EN=%08lX VIN_MS=%08lX frames=%lu\r\n",
+           (unsigned long)R_MIPI_CSI->MCT0, (unsigned long)R_MIPI_CSI->MCT3,
+           (unsigned long)R_MIPI_PHY->DPHYSFR, (unsigned long)R_MIPI_PHY->DPHYOCR,
+           (unsigned long)R_VIN->MS, (unsigned long)s_vin_capture_cnt);
+}
+#endif
 
 /**
  * @brief	获取 OV5640 实际的输出分辨率
@@ -1322,14 +1640,37 @@ uint32_t OV5640_Init(CameraInterfaceEnum interface, CameraRotationBufferType *rb
 
 	const struct OV5640_Reg *p_init_table = NULL;
 
-	pinConfig(interface);
+	OV5640_TRACE_PRINT("OV5640: init interface=%lu, SCCB addr=0x%02X\r\n",
+	       (unsigned long)interface, (unsigned int)s_camera_i2c_address);
+	err = pinConfig(interface);
+	if (err != FSP_SUCCESS) {
+		printf("OV5640: pin configuration failed, err=%lu\r\n", (unsigned long)err);
+		return err;
+	}
 	hardReset(interface);
+	if (interface == CAMERA_INTERFACE_DVP) {
+		OV5640_TRACE_PRINT("OV5640: DVP pins after reset: RESET(P709)=%u PWDN(P710)=%u (expected 1/0)\r\n",
+		       (unsigned int)R_BSP_PinRead(OV5640_PIN_CEU_RESET),
+		       (unsigned int)R_BSP_PinRead(OV5640_PIN_CEU_PWR_ON));
+	}
+	else if (interface == CAMERA_INTERFACE_MIPI_CSI) {
+		OV5640_TRACE_PRINT("OV5640: MIPI pins after reset: RESET(P704)=%u PWDN(P015)=%u (expected 1/0)\r\n",
+		       (unsigned int)R_BSP_PinRead(OV5640_PIN_VIN_RESET),
+		       (unsigned int)R_BSP_PinRead(OV5640_PIN_VIN_PWR_ON));
+	}
 	err = softReset();
+	if (err != FSP_SUCCESS) {
+		printf("OV5640: softReset failed, err=%lu\r\n", (unsigned long)err);
+	}
 	UNLIKE_RETURN(err, 0, "softReset() failed: %" PRIu32, err);
 	R_BSP_SoftwareDelay(200, BSP_DELAY_UNITS_MILLISECONDS);
 
 	err = OV5640_GetID(&i);
+	if (err != FSP_SUCCESS) {
+		printf("OV5640: read chip ID failed, err=%lu\r\n", (unsigned long)err);
+	}
 	UNLIKE_RETURN(err, 0, "OV5640_GetID() failed: %" PRIu32, err);
+	OV5640_TRACE_PRINT("OV5640: chip ID=0x%04X\r\n", (unsigned int)i);
 	OV5640_LOGI("ID: 0x%04" PRIX16, i);
 
 	if (interface == CAMERA_INTERFACE_DVP) {
@@ -1341,8 +1682,8 @@ uint32_t OV5640_Init(CameraInterfaceEnum interface, CameraRotationBufferType *rb
 		p_init_table = sc_init_table_dvp;
 	}
 	else {
-		init_len = (uint16_t)(sizeof(sc_init_table_mipi) / sizeof(sc_init_table_mipi[0]));
-		p_init_table = sc_init_table_mipi;
+        init_len = (uint16_t)(sizeof(sc_init_table_mipi) / sizeof(sc_init_table_mipi[0]));
+        p_init_table = sc_init_table_mipi;
 	}
 
     OV5640_LOGD("Init table length: %" PRIu32, (uint32_t)init_len);
@@ -1358,13 +1699,70 @@ uint32_t OV5640_Init(CameraInterfaceEnum interface, CameraRotationBufferType *rb
     R_BSP_SoftwareDelay(500, BSP_DELAY_UNITS_MILLISECONDS);
 
     if (interface == CAMERA_INTERFACE_MIPI_CSI) {
-		OV5640_SetMIPIChannel(0);
-		OV5640_SetExposureLevel(EXPOSURE_LEVEL_8);
+        if (OV5640_MIPI_LANE_COUNT == 2U) {
+            /* CPK reference sensor profile verified at ~29 FPS on this board.
+             * Preserve its default crop and link timing. Enable automatic
+             * exposure/gain separately for normal camera preview. */
+            IIC_WRITE_CHECK(0x3035, 0x12);
+            IIC_WRITE_CHECK(0x3036, 0x7B);
+            IIC_WRITE_CHECK(0x3037, 0x08);
+            IIC_WRITE_CHECK(0x3108, 0x12);
+            IIC_WRITE_CHECK(0x380C, 0x05);
+            IIC_WRITE_CHECK(0x380D, 0xB5);
+            IIC_WRITE_CHECK(0x380E, 0x04);
+            IIC_WRITE_CHECK(0x380F, 0x47);
+            err = OV5640_SetMIPIChannel(0);
+            UNLIKE_RETURN(err, FSP_SUCCESS, "SetMIPIChannel failed: %" PRIu32, err);
+            IIC_WRITE_CHECK(0x3212, 0x03);
+            IIC_WRITE_CHECK(0x3808, 0x04);
+            IIC_WRITE_CHECK(0x3809, 0x00);
+            IIC_WRITE_CHECK(0x380A, 0x02);
+            IIC_WRITE_CHECK(0x380B, 0x58);
+            IIC_WRITE_CHECK(0x3212, 0x13);
+            IIC_WRITE_CHECK(0x3212, 0xA3);
+            R_BSP_SoftwareDelay(300, BSP_DELAY_UNITS_MILLISECONDS);
+            /* Restore manual exposure mode for the stable link profile.
+             * Use 768 lines and 1.5x gain for preview;
+             * avoid automatic frame length changes during bring-up. */
+            IIC_WRITE_CHECK(0x3503, 0x07);
+            IIC_WRITE_CHECK(0x3500, 0x00);
+            IIC_WRITE_CHECK(0x3501, 0x30);
+            IIC_WRITE_CHECK(0x3502, 0x00);
+            IIC_WRITE_CHECK(0x350A, 0x00);
+            IIC_WRITE_CHECK(0x350B, 0x18);
+            IIC_READ_CHECK(0x3503, &val);
+            if ((val & 0x03U) != 0x03U) {
+                return FSP_ERR_INVALID_DATA;
+            }
+            uint8_t mirror_readback;
+            IIC_READ_CHECK(0x3821, &mirror_readback);
+            OV5640_TRACE_PRINT("OV5640 orientation: 3821=0x%02X\r\n", (unsigned)mirror_readback);
+            OV5640_TRACE_PRINT("OV5640: MIPI manual exposure=768 lines gain=1.5x (3503=%02X)\r\n",
+                   (unsigned)val);
+            s_vin_current_length = 1024U;
+            s_vin_current_width = 600U;
+            OV5640_TRACE_PRINT("OV5640: CPK reference MIPI table=%u entries, 1024x600\r\n",
+                   (unsigned)init_len);
+        } else {
+		err = OV5640_SetMIPIChannel(0);
+		UNLIKE_RETURN(err, FSP_SUCCESS, "SetMIPIChannel failed: %" PRIu32, err);
+		err = OV5640_SetExposureLevel(EXPOSURE_LEVEL_8);
+		UNLIKE_RETURN(err, FSP_SUCCESS, "SetExposureLevel failed: %" PRIu32, err);
 		err = OV5640_SetOutputSize(CAMERA_INTERFACE_MIPI_CSI, 1024, 600);
 		UNLIKE_RETURN(err, FSP_SUCCESS, "SetOutputSize failed: %" PRIu32, err);
-		OV5640_GetCalFPS(interface, &fps);
+        }
+		err = OV5640_GetCalFPS(interface, &fps);
+		UNLIKE_RETURN(err, FSP_SUCCESS, "GetCalFPS failed: %" PRIu32, err);
 		s_vin_current_fps = (uint16_t)roundf(fps);
 		s_vin_capture_start = false;
+		s_vin_capture_cnt = 0U;
+		s_vin_notify_cnt = 0U;
+		s_vin_error_irq_cnt = 0U;
+		memset((void *)s_mipi_csi_event_cnt, 0, sizeof(s_mipi_csi_event_cnt));
+        s_mipi_lane_latched[0] = 0U;
+        s_mipi_lane_latched[1] = 0U;
+        s_mipi_power_latched = 0U;
+        s_mipi_vc_latched = 0U;
 		memset(&s_mipi_error_count, 0, sizeof(s_mipi_error_count));
     }
     else {
@@ -1377,7 +1775,8 @@ uint32_t OV5640_Init(CameraInterfaceEnum interface, CameraRotationBufferType *rb
 		s_ceu_capture_start = false;
 		s_ceu_capture_cnt = 0;
 		memset(&s_ceu_err_count, 0, sizeof(s_ceu_err_count));
-		OV5640_GetCalFPS(interface, &fps);
+		err = OV5640_GetCalFPS(interface, &fps);
+		UNLIKE_RETURN(err, FSP_SUCCESS, "GetCalFPS failed: %" PRIu32, err);
 		s_ceu_current_fps = (uint16_t)roundf(fps);
 		s_ceu_rotation_buf = rb;
     }
@@ -1740,7 +2139,17 @@ uint32_t OV5640_SetFPS(CameraInterfaceEnum interface, uint16_t target, uint16_t 
 
 		err = OV5640_GetOutputSize(&real_hts, &real_vts);
 		UNLIKE_RETURN(err, 0, "GetOutputSize failed: %" PRIu32, (uint32_t)err);
-		target_sclk = (uint32_t)target * real_hts * real_vts;
+		if (s_ceu_capture_start) {
+			return FSP_ERR_IN_USE;
+		}
+		if (real_hts == 0U || real_vts == 0U) {
+			return FSP_ERR_INVALID_DATA;
+		}
+		uint64_t requested_sclk = (uint64_t)target * real_hts * real_vts;
+		if (requested_sclk > UINT32_MAX) {
+			return FSP_ERR_UNSUPPORTED;
+		}
+		target_sclk = (uint32_t)requested_sclk;
 		OV5640_LOGD("Target SCLK: %" PRIu32 " Hz", target_sclk);
 
 		if (target_sclk > CAMERA_DVP_FREQ_LIMIT) {
@@ -1782,7 +2191,6 @@ uint32_t OV5640_SetFPS(CameraInterfaceEnum interface, uint16_t target, uint16_t 
 	}
 	else if (interface == CAMERA_INTERFACE_MIPI_CSI) {
 		uint16_t real_hts, real_vts;
-		uint32_t new_target_fps;
 		uint32_t frame_length;
 		uint32_t real_fps;
 		uint32_t sclk;
@@ -1809,17 +2217,8 @@ uint32_t OV5640_SetFPS(CameraInterfaceEnum interface, uint16_t target, uint16_t 
 		}
 		if (selectMIPIClock((uint32_t)target_sclk, &clock_cfg, &sclk_min, &sclk_max) == false) {
 			OV5640_LOGW("Can't set target FPS: %" PRIu32, (uint32_t)target);
-			new_target_fps = sclk_max / frame_length;
-			target_sclk = (uint64_t)new_target_fps * frame_length;
-			if (target_sclk > UINT32_MAX) {
-				OV5640_LOGE("Target MIPI SCLK exceeds the calculation range");
-				return FSP_ERR_UNSUPPORTED;
-			}
-			OV5640_LOGI("Set new target FPS: %" PRIu32, new_target_fps);
-			if (selectMIPIClock((uint32_t)target_sclk, &clock_cfg, &sclk_min, &sclk_max) == false) {
-				OV5640_LOGE("Can't set target SCLK: %" PRIu32, (uint32_t)target_sclk);
-				return FSP_ERR_UNSUPPORTED;
-			}
+			/* Never turn an unsupported low request into maximum-rate capture. */
+			return FSP_ERR_UNSUPPORTED;
 		}
 
 		/* 保持 HTS/VTS 及接口格式不变，同时更新与新时钟配套的 MIPI global timing。 */
@@ -2509,7 +2908,45 @@ uint32_t OV5640_StartCapture(const void *peri, CameraInterfaceEnum interface, ui
         }
         /* Dynamic buffers can change on every init, even with the same ctrl. */
         memcpy(&s_mipi_csi_cfg, p_mipi_csi_cfg, sizeof(s_mipi_csi_cfg));
+        s_mipi_csi_cfg.ctrl_data.control_0_bits.lane_count = OV5640_MIPI_LANE_COUNT;
+        /* Receive-active detection was disabled in the generated FSP config.
+         * Enable a one-shot RX event during bring-up; the callback masks it
+         * after the first event to avoid interrupting on each video packet. */
+        s_mipi_csi_cfg.interrupt_cfg.receive_enable_mask |=
+            R_MIPI_CSI_RXST_RACTDET_Msk;
+        /* One-shot lane error and power transition diagnostics. */
+        s_mipi_csi_cfg.interrupt_cfg.data_lane_enable_mask[0] |=
+            R_MIPI_CSI_DLIE0_ESHE_Msk | R_MIPI_CSI_DLIE0_ESSE_Msk |
+            R_MIPI_CSI_DLIE0_ECTE_Msk | R_MIPI_CSI_DLIE0_EESE_Msk;
+        s_mipi_csi_cfg.interrupt_cfg.data_lane_enable_mask[1] |=
+            R_MIPI_CSI_DLIE0_ESHE_Msk | R_MIPI_CSI_DLIE0_ESSE_Msk |
+            R_MIPI_CSI_DLIE0_ECTE_Msk | R_MIPI_CSI_DLIE0_EESE_Msk;
+        if (OV5640_MIPI_LANE_COUNT == 1U) {
+            s_mipi_csi_cfg.interrupt_cfg.data_lane_enable_mask[1] = 0U;
+        }
+        /* No PM vector is generated on this board. Inspect PMST directly. */
+        s_mipi_csi_cfg.interrupt_cfg.virtual_channel_enable_mask[0] |=
+            R_MIPI_CSI_VCST0_MLF_Msk | R_MIPI_CSI_VCST0_ECD_Msk |
+            R_MIPI_CSI_VCST0_CRC_Msk | R_MIPI_CSI_VCST0_IDE_Msk |
+            R_MIPI_CSI_VCST0_WCE_Msk | R_MIPI_CSI_VCST0_ECC_Msk |
+            R_MIPI_CSI_VCST0_FRS_Msk | R_MIPI_CSI_VCST0_FRD_Msk |
+            R_MIPI_CSI_VCST0_OVF_Msk;
         memcpy(&s_vin_extend_cfg, p_extend, sizeof(s_vin_extend_cfg));
+        /* Normal streaming needs only VIN frame memory completion IRQ.
+         * Poll CSI status on demand; do not enable diagnostic packet IRQs. */
+        s_mipi_csi_cfg.interrupt_cfg.receive_enable_mask = 0U;
+        s_mipi_csi_cfg.interrupt_cfg.data_lane_enable_mask[0] = 0U;
+        s_mipi_csi_cfg.interrupt_cfg.data_lane_enable_mask[1] = 0U;
+        memset(s_mipi_csi_cfg.interrupt_cfg.virtual_channel_enable_mask, 0,
+               sizeof(s_mipi_csi_cfg.interrupt_cfg.virtual_channel_enable_mask));
+        s_mipi_csi_cfg.interrupt_cfg.power_management_enable_mask = 0U;
+        s_mipi_csi_cfg.interrupt_cfg.short_packet_enable_mask = 0U;
+        s_mipi_csi_cfg.interrupt_cfg.receive_cfg.ipl = BSP_IRQ_DISABLED;
+        s_mipi_csi_cfg.interrupt_cfg.data_lane_cfg.ipl = BSP_IRQ_DISABLED;
+        s_mipi_csi_cfg.interrupt_cfg.virtual_channel_cfg.ipl = BSP_IRQ_DISABLED;
+        s_mipi_csi_cfg.interrupt_cfg.power_management_cfg.ipl = BSP_IRQ_DISABLED;
+        s_mipi_csi_cfg.interrupt_cfg.short_packet_cfg.ipl = BSP_IRQ_DISABLED;
+        s_vin_extend_cfg.interrupt_cfg.status_enable_mask = R_VIN_IE_FME_Msk;
         memcpy(&s_vin_capture_cfg, p_cfg, sizeof(s_vin_capture_cfg));
         s_vin_inst_ctrl = p_ctrl;
 
@@ -2521,18 +2958,120 @@ uint32_t OV5640_StartCapture(const void *peri, CameraInterfaceEnum interface, ui
 		s_vin_capture_cfg.p_callback = VIN_Callback;
 		s_vin_capture_cfg.p_extend = &s_vin_extend_cfg;
 
+        /* Original sequence from dbf4969d8; diagnostics remain read-only. */
+#if OV5640_MIPI_ORIGINAL_SEQUENCE
+        OV5640_TRACE_PRINT("MIPI_TEST original startup sequence (dbf4969d8)\r\n");
+#else
+        /* Match sensor lane mode to the runtime CSI configuration. */
+        OV5640_TRACE_PRINT("MIPI_TEST lanes=%u prep=0x%02X stream=0x%02X\r\n",
+               (unsigned int)OV5640_MIPI_LANE_COUNT,
+               (unsigned int)OV5640_MIPI_IO_PREP, (unsigned int)OV5640_MIPI_IO_STREAM);
+        IIC_WRITE_CHECK(0x300E, OV5640_MIPI_IO_PREP);
+        IIC_WRITE_CHECK(0x4800, 0x24);
+        IIC_WRITE_CHECK(0x3019, 0x70);
+        R_BSP_SoftwareDelay(1, BSP_DELAY_UNITS_MILLISECONDS);
+#endif
         IIC_WRITE_CHECK(0x4202, 0x0F);
+        OV5640_TRACE_PRINT("MIPI_STAGE sensor prepared: RESET=%u PWDN=%u\r\n",
+               (unsigned int)R_BSP_PinRead(OV5640_PIN_VIN_RESET),
+               (unsigned int)R_BSP_PinRead(OV5640_PIN_VIN_PWR_ON));
         s_vin_capture_start = false;
         s_vin_capture_ready = false;
         s_vin_ready_buf = NULL;
         err = R_VIN_Open(s_vin_inst_ctrl, &s_vin_capture_cfg);
         UNLIKE_RETURN(err, 0, "VIN Open failed: %" PRIu32, err);
+        mipiLogStage("VIN_OPEN");
         err = R_VIN_CaptureStart(p_ctrl, image_buffer);
         if (err == FSP_SUCCESS) {
+#if !OV5640_MIPI_ORIGINAL_SEQUENCE
+            mipiLogStage("VIN_START");
+#endif
             err = iicWrite(0x3008, 0x02);
         }
+#if !OV5640_MIPI_ORIGINAL_SEQUENCE
+        if (err == FSP_SUCCESS) {
+            /* Board readback showed the first frame-enable write was lost.
+             * Allow one nominal 20 FPS frame period after software wake. */
+            R_BSP_SoftwareDelay(50, BSP_DELAY_UNITS_MILLISECONDS);
+            err = iicWrite(0x300E, OV5640_MIPI_IO_STREAM);
+        }
+        if (err == FSP_SUCCESS) {
+            /* Keep LP11 preparation, but disable clock gating for streaming. */
+            err = iicWrite(0x4800, 0x04);
+        }
+        if (err == FSP_SUCCESS) {
+            /* Restore normal image output after the color-bar test. */
+            err = iicWrite(0x503D, 0x00);
+        }
+#endif
         if (err == FSP_SUCCESS) {
             err = iicWrite(0x4202, 0x00);
+        }
+        if (err == FSP_SUCCESS) {
+            uint8_t frame_ctrl = 0xFFU;
+            mipiLogStage("STREAM_ON");
+            err = iicRead(0x4202, &frame_ctrl);
+            if (err == FSP_SUCCESS) {
+                OV5640_TRACE_PRINT("OV5640 MIPI: stream-on 0x4202 immediate=0x%02X\r\n",
+                       (unsigned int)frame_ctrl);
+            }
+            if (err == FSP_SUCCESS) {
+                R_BSP_SoftwareDelay(5, BSP_DELAY_UNITS_MILLISECONDS);
+                err = iicRead(0x4202, &frame_ctrl);
+                if (err == FSP_SUCCESS) {
+                    OV5640_TRACE_PRINT("OV5640 MIPI: stream-on 0x4202 settled=0x%02X\r\n",
+                           (unsigned int)frame_ctrl);
+                }
+            }
+#if !OV5640_MIPI_ORIGINAL_SEQUENCE
+            if (err == FSP_SUCCESS && frame_ctrl != 0x00U) {
+                /* Do not claim a running dual-camera session if the sensor
+                 * still reports masked frames. Retry once after settling,
+                 * and report a deterministic error if it cannot be enabled. */
+                err = iicWrite(0x4202, 0x00);
+                if (err == FSP_SUCCESS) {
+                    err = iicRead(0x4202, &frame_ctrl);
+                }
+                if (err == FSP_SUCCESS) {
+                    OV5640_TRACE_PRINT("OV5640 MIPI: stream-on 0x4202 retry=0x%02X\r\n",
+                           (unsigned int)frame_ctrl);
+                }
+            }
+            if (err == FSP_SUCCESS && frame_ctrl != 0x00U) {
+                printf("OV5640 MIPI: stream enable failed, 0x4202=0x%02X\r\n",
+                       (unsigned int)frame_ctrl);
+                err = FSP_ERR_INVALID_DATA;
+            }
+#else
+            if (err == FSP_SUCCESS && frame_ctrl != 0x00U) {
+                printf("MIPI_TEST original sequence left frames masked; no corrective write\r\n");
+            }
+#endif
+        }
+        if (err == FSP_SUCCESS) {
+            /* Check the sensor's actual stream state after enabling VIN/CSI.
+             * Successful SCCB writes alone do not prove that it transmits. */
+            static const uint16_t stream_regs[] = {
+                0x3000U, 0x3001U, 0x3002U, 0x3003U,
+                0x3004U, 0x3005U, 0x3006U, 0x3007U,
+                0x3008U, 0x300EU, 0x3019U, 0x4202U, 0x4800U,
+                0x3017U, 0x3018U, 0x4805U, 0x3103U, 0x3108U,
+                0x3808U, 0x3809U, 0x380AU, 0x380BU,
+                0x380CU, 0x380DU, 0x380EU, 0x380FU, 0x4300U, 0x501FU,
+                0x3034U, 0x3035U, 0x3036U, 0x3037U, 0x4837U, 0x503DU,
+            };
+            for (size_t i = 0U; i < sizeof(stream_regs) / sizeof(stream_regs[0]); i++) {
+                uint8_t value = 0U;
+                uint32_t read_err = iicRead(stream_regs[i], &value);
+                if (read_err == FSP_SUCCESS) {
+                    OV5640_TRACE_PRINT("OV5640 MIPI: reg 0x%04X = 0x%02X\r\n",
+                           (unsigned int)stream_regs[i], (unsigned int)value);
+                } else {
+                    printf("OV5640 MIPI: read reg 0x%04X failed err=%lu\r\n",
+                           (unsigned int)stream_regs[i], (unsigned long)read_err);
+                }
+            }
+            mipiLogStage("STREAM_READBACK");
         }
         if (err != FSP_SUCCESS) {
             /* Keep the original error; the caller must still deinitialize
@@ -2565,30 +3104,89 @@ uint32_t OV5640_StopCapture(const void *peri, CameraInterfaceEnum interface)
         if (!p_ctrl->open) {
             return FSP_ERR_NOT_OPEN;
         }
-        /* Stop sensor output and wait for one frame and outstanding DMA.
-         * FSP Close only logs a busy VIN, so do not rely on it to wait. */
-        err = iicWrite(0x4202, 0x0F);
-        if (err != FSP_SUCCESS) {
-            return err;
-        }
+        /* Let VIN finish with the sensor still streaming. Closing the
+         * sensor gate first can starve the frame-end needed by VIN. */
         R_VIN->FC_b.CC = 0;
-        uint32_t frame_ms = s_vin_current_fps ? 1000U / s_vin_current_fps + 1U : 1000U;
-        for (uint32_t elapsed = 0; ; elapsed++) {
-            mipi_csi_status_t status;
-            err = R_MIPI_CSI_StatusGet(&s_mipi_csi_inst_ctrl, &status);
-            if (err != FSP_SUCCESS) {
-                return err;
-            }
-            if (elapsed >= frame_ms && status.state != MIPI_CSI_STATE_RECEIVING &&
-                !R_VIN->MS_b.CA && !R_VIN->MTCSTOP_b.OUTSTAND) {
-                break;
-            }
+        for (uint32_t elapsed = 0; elapsed < 200U && R_VIN->MS_b.CA; ++elapsed) {
+            R_BSP_SoftwareDelay(1, BSP_DELAY_UNITS_MILLISECONDS);
+        }
+        /* No further frame callbacks are needed. Disable only camera IRQs
+         * before stopping VIN while CSI input is still active; otherwise a
+         * persistent VIN/CSI event can starve the SCCB completion task. */
+        const vin_extended_cfg_t *vin_cfg = (const vin_extended_cfg_t *)p_ctrl->p_cfg->p_extend;
+        const mipi_csi_cfg_t *csi_cfg = vin_cfg->p_mipi_csi_instance->p_cfg;
+        R_VIN->IE = 0U;
+        R_MIPI_CSI->RXIE = 0U;
+        R_MIPI_CSI->DLIE0 = 0U;
+        R_MIPI_CSI->DLIE1 = 0U;
+        R_MIPI_CSI->PMIE = 0U;
+        R_MIPI_CSI->GSIE = 0U;
+        for (unsigned v = 0; v < 16U; ++v) {
+            volatile uint32_t *vc_ie = &R_MIPI_CSI->VCIE0;
+            vc_ie[4U * v] = 0U;
+        }
+        const IRQn_Type irqs[] = {
+            vin_cfg->interrupt_cfg.status.irq, vin_cfg->interrupt_cfg.error.irq,
+            csi_cfg->interrupt_cfg.receive_cfg.irq, csi_cfg->interrupt_cfg.data_lane_cfg.irq,
+            csi_cfg->interrupt_cfg.virtual_channel_cfg.irq,
+            csi_cfg->interrupt_cfg.power_management_cfg.irq,
+            csi_cfg->interrupt_cfg.short_packet_cfg.irq,
+        };
+        for (unsigned i = 0; i < sizeof(irqs) / sizeof(irqs[0]); ++i) {
+            if (irqs[i] >= 0) R_BSP_IrqDisable(irqs[i]);
+        }
+        OV5640_TRACE_PRINT("MIPI_STOP: camera IRQs masked\r\n");
+        R_VIN->MC_b.ME = 0;
+        for (uint32_t elapsed = 0; R_VIN->MS_b.CA || R_VIN->MTCSTOP_b.OUTSTAND; ++elapsed) {
             if (elapsed >= 3000U) {
+                printf("MIPI_STOP: VIN drain timeout MS=%08lX MTCSTOP=%08lX\r\n",
+                       (unsigned long)R_VIN->MS, (unsigned long)R_VIN->MTCSTOP);
                 return FSP_ERR_TIMEOUT;
             }
             R_BSP_SoftwareDelay(1, BSP_DELAY_UNITS_MILLISECONDS);
         }
+        OV5640_TRACE_PRINT("MIPI_STOP: VIN drained\r\n");
+        /* Stop the source in standby first, rather than gating a packet
+         * while it is being transmitted. StartCapture wakes 0x3008. */
+        OV5640_TRACE_PRINT("MIPI_STOP: standby write begin\r\n");
+        err = iicWrite(0x3008, 0x42);
+        if (err != FSP_SUCCESS || OV5640_TRACE) printf("MIPI_STOP: standby write=%lu\r\n", (unsigned long)err);
+        if (err != FSP_SUCCESS) return err;
+        R_BSP_SoftwareDelay(100, BSP_DELAY_UNITS_MILLISECONDS);
+        err = iicWrite(0x4202, 0x0F);
+        if (err != FSP_SUCCESS || OV5640_TRACE) printf("MIPI_STOP: gate write=%lu\r\n", (unsigned long)err);
+        if (err != FSP_SUCCESS) return err;
+        uint8_t standby = 0U, gate = 0U;
+        err = iicRead(0x3008, &standby);
+        if (err == FSP_SUCCESS) err = iicRead(0x4202, &gate);
+        if (err != FSP_SUCCESS) return err;
+        OV5640_TRACE_PRINT("MIPI_STOP: standby=%02X gate=%02X\r\n", (unsigned)standby, (unsigned)gate);
+        if (!(standby & 0x40U) || (gate & 0x0FU) != 0x0FU) return FSP_ERR_INVALID_DATA;
+        for (uint32_t elapsed = 0; elapsed < 200U && R_MIPI_CSI->RXST_b.RACT; ++elapsed) {
+            R_BSP_SoftwareDelay(1, BSP_DELAY_UNITS_MILLISECONDS);
+        }
+        /* If the last packet never completed, recover the receiver only
+         * after the source is in standby and VIN/DMA are quiescent.
+         * Keep the PHY powered until the video reset completes. */
+        if (R_MIPI_CSI->RXST_b.RACT) {
+            OV5640_TRACE_PRINT("MIPI_STOP: CSI recovery reset RXST=%08lX\r\n", (unsigned long)R_MIPI_CSI->RXST);
+            R_MIPI_CSI->MCT3_b.RXEN = 0;
+            R_MIPI_CSI->RTCT_b.VSRST = 1;
+            R_BSP_SoftwareDelay(1, BSP_DELAY_UNITS_MILLISECONDS);
+            for (uint32_t elapsed = 0; R_MIPI_CSI->RTST_b.VSRSTS || R_MIPI_CSI->RXST_b.RACT; ++elapsed) {
+                if (elapsed >= 500U) {
+                    printf("MIPI_STOP: recovery failed RTST=%08lX RXST=%08lX\r\n",
+                           (unsigned long)R_MIPI_CSI->RTST, (unsigned long)R_MIPI_CSI->RXST);
+                    return FSP_ERR_TIMEOUT;
+                }
+                R_BSP_SoftwareDelay(1, BSP_DELAY_UNITS_MILLISECONDS);
+            }
+            OV5640_TRACE_PRINT("MIPI_STOP: recovery reset complete RXST=%08lX\r\n", (unsigned long)R_MIPI_CSI->RXST);
+        }
+        R_MIPI_CSI->RXSC = R_MIPI_CSI_RXSC_RACTDETC_Msk;
+        OV5640_TRACE_PRINT("MIPI_STOP: CSI idle\r\n");
         err = R_VIN_Close(p_ctrl);
+        if (err != FSP_SUCCESS || OV5640_TRACE) printf("MIPI_STOP: VIN close=%lu\r\n", (unsigned long)err);
         if (err == FSP_SUCCESS) {
             s_vin_capture_start = false;
             /* Make the last completed frame available after DMA has stopped. */
@@ -3236,9 +3834,8 @@ static void hardReset(CameraInterfaceEnum interface)
 	R_BSP_PinAccessDisable();
 }
 
-static void pinConfig(CameraInterfaceEnum interface)
+static uint32_t pinConfig(CameraInterfaceEnum interface)
 {
-	ioport_instance_ctrl_t pin_ctrl;
 	ioport_pin_cfg_t pin_cfg_data[13];
     ioport_cfg_t pin_cfg;
 
@@ -3282,7 +3879,9 @@ static void pinConfig(CameraInterfaceEnum interface)
 
     pin_cfg.p_pin_cfg_data = (ioport_pin_cfg_t const *)&pin_cfg_data;
     pin_cfg.p_extend = NULL;
-    R_IOPORT_Open(&pin_ctrl, &pin_cfg);
+    /* The board IOPORT is already opened during startup. Reusing it avoids
+     * passing an uninitialized stack-local control object to R_IOPORT_Open. */
+    return R_IOPORT_PinsCfg(g_ioport.p_ctrl, &pin_cfg);
 }
 
 static uint32_t softReset(void)
@@ -3375,12 +3974,39 @@ void CEU_OV5640_Callback(capture_callback_args_t *p_args)
 #if CAMERA_EN_MIPI
 void MIPI_CSI_Callback(mipi_csi_callback_args_t *p_args)
 {
-	(void)p_args;
+	if (p_args != NULL && (uint32_t)p_args->event < 5U) {
+		s_mipi_csi_event_cnt[p_args->event]++;
+		if (p_args->event == MIPI_CSI_EVENT_FRAME_DATA) {
+			R_MIPI_CSI->RXIE &= ~R_MIPI_CSI_RXST_RACTDET_Msk;
+		}
+        else if (p_args->event == MIPI_CSI_EVENT_DATA_LANE && p_args->event_idx < 2U) {
+            s_mipi_lane_latched[p_args->event_idx] |= p_args->event_data.data_lane_status.mask;
+            if (p_args->event_idx == 0U) {
+                R_MIPI_CSI->DLIE0 &= ~0x0FU;
+            } else {
+                R_MIPI_CSI->DLIE1 &= ~0x0FU;
+            }
+        } else if (p_args->event == MIPI_CSI_EVENT_VIRTUAL_CHANNEL &&
+                   (p_args->event_idx == 0U || p_args->event_idx == 0xFFU)) {
+            uint32_t observed = p_args->event_data.virtual_channel_status.mask;
+            s_mipi_vc_latched |= observed;
+            R_MIPI_CSI->VCIE0 &= ~observed;
+        } else if (p_args->event == MIPI_CSI_EVENT_POWER) {
+            s_mipi_power_latched |= p_args->event_data.power_status.mask;
+            R_MIPI_CSI->PMIE &= ~0x0FU;
+        }
+	}
 }
 
 void VIN_Callback(capture_callback_args_t *p_args)
 {
 	vin_interrupt_status_t status = (vin_interrupt_status_t)p_args->interrupt_status;
+	if (p_args->event & VIN_EVENT_NOTIFY) {
+		s_vin_notify_cnt++;
+	}
+	if (p_args->event & VIN_EVENT_ERROR) {
+		s_vin_error_irq_cnt++;
+	}
 
 	if (p_args->event == VIN_EVENT_NONE) {}
 	if (p_args->event & VIN_EVENT_NOTIFY) {
@@ -3391,6 +4017,10 @@ void VIN_Callback(capture_callback_args_t *p_args)
             s_vin_ready_buf = p_args->p_buffer;
             s_vin_capture_cnt++;
             s_vin_capture_ready = true;
+            if (s_vin_frame_hook != NULL) {
+                vin_module_status_t module = (vin_module_status_t)p_args->event_status;
+                s_vin_frame_hook((uint8_t)module.bits.latest_buffer, s_vin_capture_cnt);
+            }
 		}
 		if (status.bits.preclip_h_err) {
 			s_mipi_error_count.preclip_h_err++;

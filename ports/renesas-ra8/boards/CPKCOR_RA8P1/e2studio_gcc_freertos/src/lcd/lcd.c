@@ -542,8 +542,13 @@ uint32_t LCD_Present(LCD_DeviceType *lcd)
 	}
 
 	__DSB();
+	/* Publish the pending state atomically with the hardware request.
+	 * A line interrupt must not observe a partially submitted frame. */
+	uint32_t primask = __get_PRIMASK();
+	__disable_irq();
 	err = p_glcdc->p_api->bufferChange(p_glcdc->p_ctrl, submitted, DISPLAY_FRAME_LAYER_1);
 	if (err != FSP_SUCCESS) {
+		__set_PRIMASK(primask);
 		if (err == FSP_ERR_INVALID_UPDATE_TIMING) {
 			return FSP_ERR_IN_USE;
 		}
@@ -557,6 +562,7 @@ uint32_t LCD_Present(LCD_DeviceType *lcd)
 	dirtyRectClear(&lcd->dirty_current);
 	__DMB();
 	lcd->present_pending = true;
+	__set_PRIMASK(primask);
 
 	return FSP_SUCCESS;
 #else

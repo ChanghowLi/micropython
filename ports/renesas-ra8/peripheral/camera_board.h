@@ -4,6 +4,21 @@
 #include <stddef.h>
 #include "camera/camera.h"
 
+typedef struct {
+    uint16_t width;
+    uint16_t height;
+    uint16_t fps; /* Zero keeps the sensor initialization default. */
+    uint8_t mirror; /* 0: keep init default, 1: clear, 2: set horizontal mirror bits. */
+} CameraBoardSettings;
+
+uint32_t Camera_BoardConfigure(CameraInterfaceEnum interface, const CameraBoardSettings *settings);
+uint32_t Camera_BoardGetSettings(CameraInterfaceEnum interface, CameraBoardSettings *settings);
+uint32_t Camera_BoardGetConfiguredFPS(CameraInterfaceEnum interface, float *fps);
+uint32_t Camera_BoardMeasureFPS(CameraInterfaceEnum interface, uint32_t interval_ms, float *fps);
+/* Read or change only horizontal mirror bits of an active sensor.
+ * Caller serializes session controls; no capture/display reconfiguration. */
+uint32_t Camera_BoardMirror(CameraInterfaceEnum interface, bool set, bool enable, uint8_t *readback);
+
 /* J300 DVP, RGB565 640x480. Call from a task after SDRAM and camera XCLK
  * are ready. Lifecycle calls must be serialized by the application.
  * The board owns the returned DVP object; release it with Deinitialize. */
@@ -32,7 +47,7 @@ uint32_t Camera_BoardDeinitializeInterface(CameraInterfaceEnum interface);
  * MIPI CSI and the MIPI display share PHY hardware and cannot run together. */
 uint32_t Camera_BoardInitializeMIPI(Camera **camera);
 
-/* Two OV5640 modules on board IIC0, without HDMI. Both must initially be idle.
+/* Two OV5640 modules on board IIC0. Both must initially be idle.
  * Owns DVP XCLK and three dynamic frames per path; returns running objects.
  * DVP: 640x480 RGB565 at SCCB 0x3D. MIPI: 1024x600 RGB565 at 0x3C.
  * Poll each object with CameraIsCaptureDone; frames rotate and are borrowed.
@@ -42,6 +57,7 @@ uint32_t Camera_BoardInitializeMIPI(Camera **camera);
  * Do not reset sensors or change format/resolution during a dual session.
  * Stop all image readers before releasing buffers. This is not frame sync. */
 uint32_t CameraDual_Start(Camera **dvp, Camera **mipi);
+uint32_t CameraDual_StartModel(CameraModelEnum dvp_model, Camera **dvp, Camera **mipi);
 uint32_t CameraDual_Stop(void);
 /* Active includes resources retained after failed cleanup; retry Stop.
  * Running describes a successfully started dual session until Stop is called. */
@@ -53,6 +69,24 @@ bool CameraDual_IsRunning(void);
  * On stop/restart failure, call CameraDual_Stop to clean up the session. */
 uint32_t CameraDual_CopyFrame(CameraInterfaceEnum interface, uint8_t *buffer,
     size_t size, uint32_t timeout_ms);
+
+/* Dual HDMI preview uses independent copies. Single MIPI ShowFrame enables
+ * automatic VIN-completion-driven GLCDC buffer switching until MIPI_Stop;
+ * each call waits for a new submission. Do not access the LCD independently
+ * during that session. ShowBoth samples MIPI directly into the right panel
+ * at half or quarter resolution for bandwidth-limited bring-up. */
+uint32_t CameraDual_ShowFrame(CameraInterfaceEnum interface);
+uint32_t CameraDual_ShowBoth(void);
+
+/* MIPI OV5640 only: hold the unused DVP sensor in reset so the two
+ * OV5640 modules cannot collide at SCCB address 0x3C. Reuse the existing
+ * VIN three-frame SDRAM allocation, PHY/CSI and sensor configuration.
+ * No CEU, GPT10 XCLK or HDMI preview is started. Stop releases only the
+ * MIPI session; after a cleanup failure, call Stop again to retry. */
+uint32_t CameraMIPI_Start(Camera **mipi);
+uint32_t CameraMIPI_Stop(void);
+bool CameraMIPI_IsActive(void);
+bool CameraMIPI_IsRunning(void);
 
 /* OV5640 or OV7725 DVP -> CEU A/B -> HDMI preview, controlled by a task.
  * Start is non-blocking; Start() keeps OV5640 as the legacy default. */

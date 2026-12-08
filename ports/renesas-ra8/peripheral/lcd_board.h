@@ -12,7 +12,7 @@ typedef enum {
 /* Initializes one display and returns its device, or NULL on failure. */
 LCD_DeviceType *LCD_BoardInitialize(LCD_BoardMode mode);
 
-/* Stop GLCDC before releasing HDMI or MIPI dynamically allocated framebuffer. */
+/* Stop GLCDC or drain SCI SPI before releasing owned display resources. */
 uint32_t LCD_BoardDeinitialize(LCD_DeviceType *lcd);
 
 #endif

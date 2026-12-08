@@ -193,7 +193,7 @@ static uint8_t s_cache[ST7796U_CACHE_SIZE];
 /*================================== Private Functions Prototypes =================================*/
 
 static void hardReset(void);
-static void pinConfig(LCD_PeriModelEnum model);
+static uint32_t pinConfig(LCD_PeriModelEnum model);
 
 #if LCD_EN_PERI_GLCDC
 static void dirtyRectClear(LCD_DirtyRectType *rect);
@@ -574,7 +574,8 @@ uint32_t LCD_ST7796U_Init(LCD_DeviceType *lcd)
 
     /* SPI interface */
     if ((lcd->peri_model_1 == LCD_PERI_SCI_SPI) && (lcd->peri_model_2 == LCD_PERI_SCI_SPI)) {
-    	pinConfig(LCD_PERI_SCI_SPI);
+        err = pinConfig(LCD_PERI_SCI_SPI);
+        if (err != FSP_SUCCESS) return err;
     }
     /* RGB interface */
     else if ((lcd->peri_model_1 == LCD_PERI_GLCDC) && (lcd->peri_model_2 == LCD_PERI_SPI)) {
@@ -652,7 +653,8 @@ uint32_t LCD_ST7796U_Init(LCD_DeviceType *lcd)
 		}
 		err = p_inst->p_api->open(p_inst->p_ctrl, p_inst->p_cfg);
 		UNLIKE_RETURN(err, 0, "Open failed: %" PRIu32, err);
-		p_inst->p_api->callbackSet(p_inst->p_ctrl, spiCallback, &s_spi_contex, NULL);
+		err = p_inst->p_api->callbackSet(p_inst->p_ctrl, spiCallback, &s_spi_contex, NULL);
+		if (err != FSP_SUCCESS) return err;
 
 		init_table_len = sizeof(sc_spi_init_table) / sizeof(sc_spi_init_table[0]);
 		ST7796U_LOGD("init_table_len: %" PRIu32, (uint32_t)init_table_len);
@@ -678,7 +680,10 @@ uint32_t LCD_ST7796U_Init(LCD_DeviceType *lcd)
     lcd->color_format = LCD_COLOR_FORMAT_RGB565;
     lcd->orientation = LCD_ORIENTATION_VERTICAL;
 
-    LCD_ST7796U_Fill(lcd, 0xFFFF);
+    err = LCD_ST7796U_Fill(lcd, 0xFFFF);
+    if (lcd->peri_model_1 == LCD_PERI_SCI_SPI && err != FSP_SUCCESS) {
+        return err;
+    }
 
     uint32_t retry_delay = 10;
     err = LCD_ST7796U_Present(lcd);
@@ -690,6 +695,34 @@ uint32_t LCD_ST7796U_Init(LCD_DeviceType *lcd)
 
     return err;
 }
+
+#if LCD_EN_PERI_SCI_SPI
+/* A normal deinit drains the asynchronous DTC transfer before closing SCI.
+ * Failed initialization may force close without waiting for a callback. */
+uint32_t LCD_ST7796U_SpiDeinit(LCD_DeviceType *lcd, bool wait)
+{
+    if (lcd == NULL || lcd->peri_model_1 != LCD_PERI_SCI_SPI || lcd->peri_1 == NULL) {
+        return FSP_ERR_INVALID_ARGUMENT;
+    }
+    const spi_instance_t *inst = (const spi_instance_t *)lcd->peri_1;
+    sci_b_spi_instance_ctrl_t *ctrl = (sci_b_spi_instance_ctrl_t *)inst->p_ctrl;
+    if (ctrl->open) {
+        uint32_t err;
+        if (wait) {
+            err = waitTransferDone(inst, __ST7796U_DEFAULT_TIMEOUT);
+            if (err != FSP_SUCCESS) return err;
+        }
+        err = inst->p_api->close(inst->p_ctrl);
+        if (err != FSP_SUCCESS) return err;
+    }
+    s_spi_contex = (struct spi_trans_contex){0};
+    s_spi_transfer_done = true;
+    lcd->graphic_mem_1 = NULL;
+    lcd->graphic_mem_2 = NULL;
+    lcd->graphic_writeable = NULL;
+    return FSP_SUCCESS;
+}
+#endif
 
 /**
  * @brief 查询当前接口操作是否已完成
@@ -906,7 +939,7 @@ static void hardReset(void)
     R_IOPORT_PinWrite(&g_ioport_ctrl, ST7796U_PIN_RESET, BSP_IO_LEVEL_HIGH);
 }
 
-static void pinConfig(LCD_PeriModelEnum model)
+static uint32_t pinConfig(LCD_PeriModelEnum model)
 {
 	s_pin_cfg_data[0].pin = ST7796U_PIN_BACKLIGHT;
 	s_pin_cfg_data[0].pin_cfg = IOPORT_CFG_PORT_DIRECTION_OUTPUT | IOPORT_CFG_PORT_OUTPUT_HIGH;
@@ -926,12 +959,16 @@ static void pinConfig(LCD_PeriModelEnum model)
 		s_pin_cfg_data[4].pin_cfg = IOPORT_CFG_PERIPHERAL_PIN | IOPORT_CFG_DRIVE_HIGH | (uint32_t)IOPORT_PERIPHERAL_SCI0_2_4_6_8;
 		s_pin_cfg_data[5].pin = ST7796U_PIN_SPI_CS;
 		s_pin_cfg_data[5].pin_cfg = IOPORT_CFG_PERIPHERAL_PIN | IOPORT_CFG_DRIVE_HIGH | (uint32_t)IOPORT_PERIPHERAL_SCI0_2_4_6_8;
-		s_pin_cfg.number_of_pins = 5;
+		s_pin_cfg.number_of_pins = 6;
     }
     s_pin_cfg.p_pin_cfg_data = (ioport_pin_cfg_t const *)&s_pin_cfg_data;
 	s_pin_cfg.p_extend = NULL;
 
-    R_IOPORT_Open(&s_pin_ctrl, &s_pin_cfg);
+    if (model == LCD_PERI_SCI_SPI) {
+        /* The board IOPORT is already open; configure again on each SPI init. */
+        return R_IOPORT_PinsCfg(g_ioport.p_ctrl, &s_pin_cfg);
+    }
+    return R_IOPORT_Open(&s_pin_ctrl, &s_pin_cfg);
 }
 
 #if LCD_EN_PERI_GLCDC

@@ -17,12 +17,22 @@ typedef struct {
     LCD_BoardMode mode;
 } machine_lcd_obj_t;
 
-/* The display remains initialized across MicroPython soft resets. */
+/* GLCDC displays remain initialized across soft resets; SPI is released. */
 static machine_lcd_obj_t s_machine_lcd;
 
 bool machine_lcd_is_initialized(void)
 {
     return s_machine_lcd.lcd != NULL;
+}
+
+uint32_t machine_lcd_spi_deinit_on_reset(void)
+{
+    if (s_machine_lcd.lcd != NULL && s_machine_lcd.mode == LCD_STARTUP_ST7796U_SPI) {
+        uint32_t err = LCD_BoardDeinitialize(s_machine_lcd.lcd);
+        if (err != FSP_SUCCESS) return err;
+        s_machine_lcd.lcd = NULL;
+    }
+    return FSP_SUCCESS;
 }
 
 static LCD_DeviceType *machine_lcd_get_device(machine_lcd_obj_t *self)
@@ -42,11 +52,12 @@ static mp_obj_t machine_lcd_make_new(const mp_obj_type_t *type, size_t n_args, s
 
     const char *name = mp_obj_str_get_str(args[0]);
     LCD_BoardMode mode;
-    if (strcmp(name, "hdmi") == 0) {
+    /* Prefer model-based names; retain legacy interface aliases. */
+    if (strcmp(name, "tfp410") == 0 || strcmp(name, "hdmi") == 0) {
         mode = LCD_STARTUP_TFP410;
-    } else if (strcmp(name, "mipi") == 0) {
+    } else if (strcmp(name, "st7796u_mipi") == 0 || strcmp(name, "mipi") == 0) {
         mode = LCD_STARTUP_ST7796U_MIPI;
-    } else if (strcmp(name, "spi") == 0) {
+    } else if (strcmp(name, "st7796u_spi") == 0 || strcmp(name, "spi") == 0) {
         mode = LCD_STARTUP_ST7796U_SPI;
     } else {
         mp_raise_ValueError(MP_ERROR_TEXT("invalid LCD mode"));
@@ -620,7 +631,7 @@ static mp_obj_t machine_lcd_deinit(mp_obj_t self_in)
     if (self->lcd != NULL) {
         uint32_t err = LCD_BoardDeinitialize(self->lcd);
         if (err == FSP_ERR_UNSUPPORTED) {
-            mp_raise_msg(&mp_type_NotImplementedError, MP_ERROR_TEXT("deinit does not support SPI"));
+            mp_raise_msg(&mp_type_NotImplementedError, MP_ERROR_TEXT("LCD deinit unsupported"));
         }
         if (err != FSP_SUCCESS) {
             mp_raise_OSError(MP_EIO);

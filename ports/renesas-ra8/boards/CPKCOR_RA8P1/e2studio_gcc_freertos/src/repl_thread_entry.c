@@ -40,6 +40,15 @@
 #ifndef CAMERA_PREVIEW_RUN_LEGACY_TEST
 #define CAMERA_PREVIEW_RUN_LEGACY_TEST 0
 #endif
+#ifndef CAMERA_MIPI_C_STARTUP_TEST
+#define CAMERA_MIPI_C_STARTUP_TEST 0
+#endif
+
+/* Keep successful boot quiet; retain all failure messages and the REPL.
+ * Set to 1 when the boot addresses/mount messages are needed for debugging. */
+#ifndef MPY_BOOT_VERBOSE
+#define MPY_BOOT_VERBOSE 0
+#endif
 
 static bool s_load_script_failed = false;
 static char s_mp_heap[MICROPY_HEAP_SIZE];
@@ -66,9 +75,11 @@ void repl_thread_entry(void *pvParameters)
     puts("\x1b[2J\x1b[H");
     puts("\x1B[0m");
 
+#if MPY_BOOT_VERBOSE
     LOG_I("MicroPython", "Starting MicroPython on CPKCOR-RA8P1...");
 #if LOG_CFG_EN_SEGGER_RTT
     printf("_SEGGER_RTT address: 0x%p\r\n", &_SEGGER_RTT);
+#endif
 #endif
     RTC_Init();
     R_RSIP_Open(g_rsip.p_ctrl, g_rsip.p_cfg);
@@ -120,7 +131,9 @@ void repl_thread_entry(void *pvParameters)
     }
 #endif
 
-#if CAMERA_PREVIEW_AUTOSTART
+#if CAMERA_MIPI_C_STARTUP_TEST && TEST_EN_CAMERA
+    TestCameraMIPIOriginal();
+#elif CAMERA_PREVIEW_AUTOSTART
     if (!CameraPreview_Start()) {
         printf("CAMERA_TASK: task creation failed; continuing to MicroPython REPL\r\n");
     }
@@ -143,7 +156,9 @@ soft_reset:
         result = NorFlashDev_Mount();
         if (result == 0) {
             nor_flash_mounted = true;
+#if MPY_BOOT_VERBOSE
             printf("MPY: NOR LittleFS mounted at /flash.\r\n");
+#endif
         }
         else {
             printf("MPY: failed to mount NOR LittleFS at /flash (error %d).\r\n", result);
@@ -153,7 +168,9 @@ soft_reset:
     result = MRAM_DEV_Mount();
     if (result == 0) {
         mram_mounted = true;
+#if MPY_BOOT_VERBOSE
         printf("MRAM LittleFS mounted at /mram\r\n");
+#endif
     }
     else {
         mram_mounted = false;

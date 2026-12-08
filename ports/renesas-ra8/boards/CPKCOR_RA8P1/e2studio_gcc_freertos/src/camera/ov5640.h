@@ -8,6 +8,39 @@
 void OV5640_SetI2C(i2c_t *bus);
 /* Select an already assigned 7-bit address; does not change sensor registers. */
 void OV5640_SelectAddress(uint8_t address);
+
+/* Read-only CSI/VIN status for distinguishing no incoming packets from
+ * received packets that VIN cannot turn into complete frames. */
+typedef struct {
+    uint32_t frames;
+    uint32_t vin_notify;
+    uint32_t vin_error_irq;
+    uint32_t vin_fifo_overflow;
+    uint32_t vin_preclip_h_err;
+    uint32_t vin_preclip_v_err;
+    uint32_t vin_axi_err;
+    uint32_t vin_resp_overflow;
+    uint32_t vin_mc;
+    uint32_t vin_fc;
+    uint32_t vin_ms;
+    uint32_t vin_ints;
+    uint32_t vin_lc;
+    uint32_t csi_mct3;
+    uint32_t csi_rxst;
+    uint32_t csi_vcst0;
+    uint32_t csi_dlst0;
+    uint32_t csi_dlst1;
+    uint32_t csi_pmst;
+    uint32_t csi_mist;
+    uint32_t phy_mode;
+    uint32_t phy_power;
+    uint32_t phy_status;
+    uint32_t phy_enable;
+    uint32_t csi_rx_irq_mask;
+    uint32_t csi_lane_irq_mask0;
+    uint32_t csi_events[5];
+} OV5640_MIPIDiagnostics;
+uint32_t OV5640_GetMIPIDiagnostics(OV5640_MIPIDiagnostics *status);
 /* Board startup/cleanup only, after capture is stopped. */
 uint32_t OV5640_HoldReset(CameraInterfaceEnum interface);
 
@@ -61,6 +94,9 @@ typedef enum {
 uint32_t OV5640_BufferIsIdle(CameraInterfaceEnum interface, uint8_t *buf, bool *idle);
 uint32_t OV5640_GetBufferNum(CameraInterfaceEnum interface, uint8_t *num);
 uint32_t OV5640_GetCalFPS(CameraInterfaceEnum interface, float *fps);
+uint32_t OV5640_SetMIPIFrameLength(uint16_t lines);
+/* Optional ISR hook, invoked only for completed VIN memory frames. */
+void OV5640_SetMIPIFrameHook(void (*hook)(uint8_t slot, uint32_t count));
 uint32_t OV5640_GetCaptueCnt(CameraInterfaceEnum interface, uint32_t *cnt);
 uint32_t OV5640_GetDVPErrorCnt(CameraDVPErrorCountType *err_cnt);
 uint32_t OV5640_GetID(uint16_t *id);

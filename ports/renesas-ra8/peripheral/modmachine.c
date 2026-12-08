@@ -238,6 +238,15 @@ void machine_deinit(void)
         machine_wake_reason_value = MACHINE_WAKE_UNKNOWN;
         return;
     }
+    /* Release the LCD's SCI and pin claims before the generic pin reset. */
+    uint32_t lcd_err = machine_lcd_spi_deinit_on_reset();
+    if (lcd_err != FSP_SUCCESS) {
+        printf("MPY: SPI LCD stop on soft reset failed=%lu; resources retained\r\n",
+               (unsigned long)lcd_err);
+        machine_reset_cause_value = MACHINE_RESET_SOFT;
+        machine_wake_reason_value = MACHINE_WAKE_UNKNOWN;
+        return;
+    }
     machine_pin_irq_deinit();
     #if MICROPY_PY_MACHINE_I2C
     machine_i2c_deinit_all();

@@ -236,7 +236,20 @@ static void glcdcCallback(display_callback_args_t *p_args)
 		break;
 	case DISPLAY_EVENT_LINE_DETECTION:
 		lcd->vsync_cnt++;
+		/* GR2 has no generated IRQ vector on this board. Sample its
+		 * sticky underflow flag once per display refresh instead.
+		 * This counts affected refresh intervals, not all FIFO events. */
+		if (R_GLCDC->SYSCNT.STMON_b.L2UNDF) {
+			lcd->gr2_underflow_cnt++;
+			R_GLCDC->SYSCNT.STCLR = R_GLCDC_SYSCNT_STCLR_L2UNDFCLR_Msk;
+		}
 		if (lcd->present_pending) {
+			/* A line event alone does not prove the requested address
+			 * has latched. Wait until the layer update is complete. */
+			if (lcd->graphic_mem_2 != NULL &&
+			    R_GLCDC->GR[DISPLAY_FRAME_LAYER_1].VEN_b.PVEN) {
+				break;
+			}
 			if (lcd->graphic_mem_2 != NULL) {
 				if (lcd->graphic_writeable == lcd->graphic_mem_1) {
 					lcd->graphic_writeable = lcd->graphic_mem_2;

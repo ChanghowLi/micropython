@@ -228,3 +228,211 @@ finally:
 Use `frame.size()` to query the byte count and `frame.readinto(writable_buffer[, offset])` to copy a slice, returning the copied byte count (zero at EOF). The optional offset is positional (defaults to zero). Do not call `memoryview(frame)` or treat the frame as a Python bytearray; the frame does not expose its SDRAM pointer. `frame.release()` frees SDRAM memory and is idempotent. Access after release raises `OSError(ENODEV)`. Unreferenced frames are automatically freed by MicroPython GC finalisers, and `machine_deinit()` frees remaining frame allocations on MicroPython soft reset. Explicit `release()` is still recommended to reclaim SDRAM promptly, especially when taking repeated snapshots.
 
 The binding allocates an independent SDRAM frame first. `CameraDual_CopyFrame` then waits for a new completed frame, stops only that path, copies its completed frame and restarts capture. The other path continues running. This intentionally pauses the selected path; it is not uninterrupted capture or synchronized snapshots. The frame wait is bounded to 1000 ms; stopping/restarting adds time. A timeout raises ETIMEDOUT. Stop/restart failure marks the dual session not running; call `stop()` to release remaining resources before starting again. Serialize snapshot/start/stop with all other C camera controls; do not consume the ready flag from another task during a snapshot. No compilation or hardware testing has been performed.
+
+### MIPI 0 FPS diagnostics and optional HDMI verification (2026-12-02)
+
+The board's generated `common_data.c` uses zero-based VIN preclip coordinates
+0..1023 and 0..599, whereas `configuration.xml` specifies the visible first
+pixel/line as 1. This may simply be the FSP generator's index conversion:
+the runtime preclip values are deliberately unchanged pending confirmation.
+The generated static VIN buffers remain untouched. The MIPI CSI callback now
+counts interrupt events to distinguish a link with no video from a VIN error.
+
+```python
+from machine import Camera
+cam = Camera("ov5640")
+cam.start_dual()
+print("DVP:", cam.fps(interface=Camera.DVP))
+print("MIPI:", cam.fps(interface=Camera.MIPI))
+print(cam.mipi_status())  # VIN frame IRQs, CSI receive and error registers
+
+# Only when MIPI produces frames:
+cam.show(Camera.MIPI)  # one MIPI frame centered on HDMI
+cam.show_dual()        # one display update: DVP left, MIPI right
+cam.stop()             # closes both camera interfaces and HDMI
+```
+
+`show()` and `show_dual()` are synchronous, single-update bring-up tools, not
+continuous live preview tasks. They pause/restart one capture path at a time
+to copy a stable frame, then update the GLCDC/TFP410 HDMI. A caller may loop
+over them for an intentionally low-rate preview, but they are not synchronized
+or optimized. If MIPI still has 0 FPS, `show(Camera.MIPI)` times out; inspect
+`cam.mipi_status()` for `vin_notify`, `vin_error_irq`, `vin_lc`, `csi_rxst`,
+`csi_vcst0` and `csi_dlst0/1`. The hardware behavior and all HDMI show methods
+are pending on-board testing.
+
+CSI receiver bring-up: the FSP-generated CSI configuration leaves receive
+activity IRQ disabled (`receive_enable_mask=0`), so a zero callback count in
+older firmware cannot establish absence of a physical stream. The active
+runtime config now enables `RACTDET` for one interrupt only, then disables it
+inside `MIPI_CSI_Callback` to avoid an interrupt per video packet. Check
+`csi_rx_active_events`, `csi_pmst` (clock/data lane stop states), `csi_rxst`,
+and `vin_ms` together. `csi_rx_active_events` is **not** a completed-frame
+counter; `frames`/`vin_notify` remain the frame-level indicators. The existing
+VIN interlace/field-detection settings match the Renesas EK-RA8P1 reference
+example and have not been changed. The 24 MHz MIPI sensor XCLK is provided by
+the board hardware, not GPT10; SCCB chip-ID success does not verify the camera
+has a working MIPI high-speed clock or correctly routed clock/data lanes.
+
+The earlier C dual-camera performance test explicitly requested 60 FPS, but
+the MicroPython dual session must not force this rate. The current OV5640
+clock selector can reject it with `FSP_ERR_UNSUPPORTED` (6) for the selected
+1024x600 HTS/VTS and lane-speed limits, before capture starts. MIPI now
+defaults to `fps=0`, preserving its initialization-table PLL until a user
+explicitly configures a supported FPS. `configured_fps` is theoretical, not
+evidence of completed VIN frames; use `cam.fps(interface=Camera.MIPI)` and
+`cam.mipi_status()["frames"]` to check actual capture.
+
+MIPI CSI no-activity investigation (2026-12-03): On-board readback showed
+`0x300E=0x45` and `0x4202=0x00`, but `0x4800=0x04`, RX activity=0, PMST=0,
+and VIN frames=0. The init table did not program `0x3019`, unlike the Linux
+OV5640 MIPI PHY bring-up sequence. MIPI StartCapture now writes 0x300E=0x44,
+0x4800=0x24, and 0x3019=0x70 before starting VIN/CSI, then writes
+0x300E=0x45 and 0x4202=0x00 to stream. The readback log now includes 0x3019.
+This is a targeted software change, NOT a proven resolution: verify completed
+VIN frames and actual MIPI FPS on the board before using HDMI `show_dual()`.
+If the CSI activity counter stays at 0, check the MIPI module's physical 24MHz
+XCLK and LP11 clock/data lane electrical levels and connector orientation.
+
+After the 2026-12-03 board logs: `0x3019=0x70` and `0x4800=0x24`
+latched; a subsequent build also confirmed `0x4202=0x00`, but MIPI capture
+remained at 0 FPS, with zero CSI activity. A previous attempt had changed
+the pre-CSI `0x300E` from `0x44` to `0x40`. A source-level recheck against
+Linux OV5640 power-up (`ov5640_set_power_mipi`) shows `0x44` is the tested
+two-lane power-on value; `0x40` belongs to the stream-off path
+(`ov5640_set_stream_mipi(false)`). Accordingly the **only sensor setting
+changed for the next experiment** is pre-CSI `0x300E: 0x40 -> 0x44`.
+The later streaming writes `0x300E=0x45` and `0x4202=0x00`, the 5-ms
+readback and optional one retry, all remain unchanged. This is an isolated,
+reversible comparison, **not** a proven fix for MIPI 0 FPS. If it does not
+restore CSI activity, do not continue varying registers blindly; obtain
+hardware evidence for sensor XCLK, PHY clock/data lanes, and connector wiring.
+
+### MIPI-only MicroPython bring-up (no DVP or HDMI)
+
+`Camera.start_mipi()` uses the existing OV5640 MIPI/VIN hardware path with
+1024x600 input, the existing 3-frame uncached SDRAM ring, and the same
+sensor initialization table and `fps=0` default as dual mode. Before
+initializing the MIPI OV5640 at SCCB 0x3C, it holds the unused DVP OV5640
+in reset to prevent an address collision; it does not enable GPT10/CEU or
+initialize the HDMI GLCDC. The new mode is exclusive with `start()` and
+`start_dual()`; `stop()` releases only its MIPI-owned resources.
+
+```python
+from machine import Camera
+
+cam = Camera("ov5640")
+print(cam.start_mipi())             # True = capture start requested, not FPS proof
+print(cam.is_running())
+print(cam.fps(interface=Camera.MIPI))
+print(cam.mipi_status()["frames"])
+print(cam.mipi_status()["csi_rx_active_events"])
+cam.stop()
+```
+
+`fps(interface=Camera.DVP)` is not available in this mode because DVP is
+deliberately off. Single-MIPI currently offers capture statistics and CSI/VIN
+diagnostics, not automatic HDMI display or `snapshot(Camera.MIPI)`; the
+existing tuple snapshot and HDMI show functions remain dual-only. This
+software entry point does not prove the MIPI link is electrically active.
+Build, flash, and on-board testing remain user-controlled.
+
+### CSI driver audit and repeatable FSP fixes (2026-12-04)
+
+The generated CSI instance has valid RX/DL/VC IRQs, but PM/GST IRQs are
+`FSP_INVALID_VECTOR` (-33). The local FSP CSI ISR helpers previously
+passed every IRQ to BSP APIs, which assume valid external IRQ indices.
+Guard enable and disable against negative IRQs and disabled priorities.
+The previous Stop fix checks RXST.RACT rather than reading the write-only
+RXSC.RACTDETC field. The IRQ guard is a confirmed source defect, not yet
+a confirmed cause of the missing camera stream.
+
+The generated FSP source is ignored by Git. The former standalone patches are preserved inline below to avoid adding files. Recheck after FSP regeneration or upgrades. The local driver files contain later reopen/timeout changes as well.
+
+The startup test now compares four profiles with generated PHY timings,
+all CSI IRQs disabled for polling, system clock/module status readback,
+all sixteen virtual-channel status registers, and sensor live readback.
+Only RX activity is counted as reception evidence; it is not proof of
+a completed frame. No board clock, DVP or HDMI configuration is changed.
+
+### Embedded FSP repair records
+
+These patches record the earlier CSI stop/IRQ and VIN close repairs. They are not build inputs. To reapply, extract each diff block to a temporary patch outside the repository (replace each standalone <BLANK_CONTEXT> line with one ASCII space) and use git apply after checking the FSP version and current source. Later local changes are listed below.
+
+#### fsp_mipi_csi_fixes.patch
+
+```diff
+diff --git a/ports/renesas-ra8/boards/CPKCOR_RA8P1/e2studio_gcc_freertos/ra/fsp/src/r_mipi_csi/r_mipi_csi.c b/ports/renesas-ra8/boards/CPKCOR_RA8P1/e2studio_gcc_freertos/ra/fsp/src/r_mipi_csi/r_mipi_csi.c
+--- a/ports/renesas-ra8/boards/CPKCOR_RA8P1/e2studio_gcc_freertos/ra/fsp/src/r_mipi_csi/r_mipi_csi.c
++++ b/ports/renesas-ra8/boards/CPKCOR_RA8P1/e2studio_gcc_freertos/ra/fsp/src/r_mipi_csi/r_mipi_csi.c
+@@ -213,6 +213,19 @@
+      *  - NOTE: Application shal stop transmission fromperipheral before calling MIPI_CSI Stop function.
+      *----------------------------------------------------------------------------------------------------*/
+-    FSP_ASSERT(R_MIPI_CSI->RXSC_b.RACTDETC); // Reception must not be active when calling Stop(). See note above.
++    FSP_ASSERT(!R_MIPI_CSI->RXST_b.RACT); // RXSC is write-only; check actual reception activity.
++    R_MIPI_CSI->RXSC = R_MIPI_CSI_RXSC_RACTDETC_Msk;
+-    R_MIPI_CSI->MCT3_b.RXEN  = 0;
+-    R_MIPI_CSI->RTCT_b.VSRST = 1;
++    /* Recovery in the camera driver may already have disabled reception
++     * and completed the reset. Do not reset again just before PHY close. */
++    if (R_MIPI_CSI->MCT3_b.RXEN)
++    {
++        R_MIPI_CSI->MCT3_b.RXEN  = 0;
++        R_MIPI_CSI->RTCT_b.VSRST = 1;
++        R_BSP_SoftwareDelay(1U, BSP_DELAY_UNITS_MILLISECONDS);
++    }
++    /* Finish video reset while the PHY and CSI clock are still powered. */
++    for (uint32_t elapsed = 0; R_MIPI_CSI->RTST_b.VSRSTS; ++elapsed)
++    {
++        FSP_ERROR_RETURN(elapsed < 500U, FSP_ERR_TIMEOUT);
++        R_BSP_SoftwareDelay(1U, BSP_DELAY_UNITS_MILLISECONDS);
++    }
+<BLANK_CONTEXT>
+@@ -341,4 +354,9 @@
+ static void csi_isr_enable (mipi_csi_irq_cfg_t const * irq_cfg, void * p_context)
+ {
+-    R_BSP_IrqCfgEnable(irq_cfg->irq, irq_cfg->ipl, p_context);
++    /* Optional CSI interrupts may have no assigned vector. BSP IRQ APIs
++     * assume a valid nonnegative external IRQ and index arrays directly. */
++    if ((irq_cfg->irq >= 0) && (irq_cfg->ipl != BSP_IRQ_DISABLED))
++    {
++        R_BSP_IrqCfgEnable(irq_cfg->irq, irq_cfg->ipl, p_context);
++    }
+ }
+@@ -351,5 +369,8 @@
+ static void csi_isr_disable (mipi_csi_irq_cfg_t const * irq_cfg)
+ {
+-    R_BSP_IrqDisable(irq_cfg->irq);
+-    R_FSP_IsrContextSet(irq_cfg->irq, NULL);
++    if ((irq_cfg->irq >= 0) && (irq_cfg->ipl != BSP_IRQ_DISABLED))
++    {
++        R_BSP_IrqDisable(irq_cfg->irq);
++        R_FSP_IsrContextSet(irq_cfg->irq, NULL);
++    }
+ }
+```
+
+#### fsp_vin_close_fix.patch
+
+```diff
+diff --git a/ports/renesas-ra8/boards/CPKCOR_RA8P1/e2studio_gcc_freertos/ra/fsp/src/r_vin/r_vin.c b/ports/renesas-ra8/boards/CPKCOR_RA8P1/e2studio_gcc_freertos/ra/fsp/src/r_vin/r_vin.c
+--- a/ports/renesas-ra8/boards/CPKCOR_RA8P1/e2studio_gcc_freertos/ra/fsp/src/r_vin/r_vin.c
++++ b/ports/renesas-ra8/boards/CPKCOR_RA8P1/e2studio_gcc_freertos/ra/fsp/src/r_vin/r_vin.c
+@@ -173,11 +173,11 @@
+     fsp_err_t err = vin_stop(p_ctrl);
+-    FSP_ERROR_LOG(err);
+-    FSP_PARAMETER_NOT_USED(err);       /* Suppress dead store when FSP_ERROR_LOG is not enabled */
++    /* Do not remove the PHY clock while the CSI video reset is pending. */
++    FSP_ERROR_RETURN(FSP_SUCCESS == err, err);
+<BLANK_CONTEXT>
+     /* Close MIPI CSI */
+     mipi_csi_api_t const * p_csi_api  = p_extend->p_mipi_csi_instance->p_api;
+     mipi_csi_ctrl_t      * p_csi_ctrl = p_extend->p_mipi_csi_instance->p_ctrl;
+     err = p_csi_api->close(p_csi_ctrl);
+-    FSP_ERROR_LOG(err);
++    FSP_ERROR_RETURN(FSP_SUCCESS == err, err);
+<BLANK_CONTEXT>
+     /* Set control block to closed */
+```
+
+Later local FSP changes: r_mipi_phy.c bounds LDO power-on and power-off waits (500 ms); r_mipi_csi.c bounds the reopen video-reset wait (500 ms), logs PHY/reset state and closes the PHY on reset timeout; r_vin.c disables VIN interrupts and stops the shared module clock if CSI open fails. These later changes are not included in the embedded historical diffs. Keep the current local FSP sources when building; regenerating FSP requires restoring these changes.

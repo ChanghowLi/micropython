@@ -1,4 +1,5 @@
 #include "i2c.h"
+#include <stdio.h>
 #include "bsp_api.h"
 #include "hal_data.h"
 #include "r_iic_master.h"
@@ -7,6 +8,8 @@
 /* Board IIC0 is shared by the camera and TFP410. Other IIC0 objects
  * reserve the controller exclusively before changing pins or opening FSP. */
 static i2c_t s_board_i2c = {.instance = &g_i2c_master0};
+/* Board SCCB diagnostic: keep Python-owned I2C instances unchanged. */
+static iic_master_extended_cfg_t s_board_iic_extend;
 static i2c_t *s_iic0_owner;
 static bool s_iic0_explicit_claim;
 static uint32_t s_board_users;
@@ -79,6 +82,7 @@ static uint32_t i2c_board_lock(void)
         ticks = 1U;
     }
     if (xSemaphoreTake(s_board_lock, ticks) != pdTRUE) {
+        printf("IIC0: board mutex timeout (%lu ticks)\r\n", (unsigned long)ticks);
         return FSP_ERR_TIMEOUT;
     }
 #endif
@@ -149,6 +153,7 @@ uint32_t IIC_BoardAcquire(i2c_t **bus)
     *bus = NULL;
     uint32_t err = i2c_board_lock();
     if (err != FSP_SUCCESS) {
+        printf("IIC0: board acquire lock failed, err=%lu\r\n", (unsigned long)err);
         return err;
     }
     if (s_board_users == UINT32_MAX) {
@@ -275,6 +280,10 @@ static fsp_err_t i2c_transfer_segment(i2c_t *i2c, uint8_t *data, uint32_t length
     }
 
     if (err != FSP_SUCCESS) {
+        if (length != 0U) {
+            printf("I2C: %s start failed, err=%lu\r\n",
+                   read ? "read" : "write", (unsigned long)err);
+        }
         return err;
     }
 
@@ -298,6 +307,10 @@ static fsp_err_t i2c_transfer_segment(i2c_t *i2c, uint8_t *data, uint32_t length
 #endif
 
     if (timed_out) {
+        if (length != 0U) {
+            printf("I2C: %s completion timeout (%lu us)\r\n",
+                   read ? "read" : "write", (unsigned long)i2c->timeout_us);
+        }
         err = i2c->instance->p_api->abort(i2c->instance->p_ctrl);
         if (err != FSP_SUCCESS) {
             return err;
@@ -307,6 +320,11 @@ static fsp_err_t i2c_transfer_segment(i2c_t *i2c, uint8_t *data, uint32_t length
 
     i2c_master_event_t expected_event = read ? I2C_MASTER_EVENT_RX_COMPLETE : I2C_MASTER_EVENT_TX_COMPLETE;
     if (i2c->event != expected_event) {
+        if (length != 0U) {
+            printf("I2C: %s aborted, event=%lu expected=%lu\r\n",
+                   read ? "read" : "write", (unsigned long)i2c->event,
+                   (unsigned long)expected_event);
+        }
         return FSP_ERR_ABORTED;
     }
 
@@ -365,6 +383,13 @@ uint32_t IIC_Init(i2c_t *i2c)
 #endif
 
     i2c->cfg = *i2c->instance->p_cfg;
+    if (i2c == &s_board_i2c) {
+        s_board_iic_extend = *(const iic_master_extended_cfg_t *)i2c->cfg.p_extend;
+        /* Original BRL/BRH=15, CKS=2 (~393 kHz). Divide clock by four. */
+        s_board_iic_extend.clock_settings.cks_value = 4;
+        i2c->cfg.rate = I2C_MASTER_RATE_STANDARD;
+        i2c->cfg.p_extend = &s_board_iic_extend;
+    }
     i2c->cfg.p_callback = i2c_callback;
     i2c->cfg.p_context = i2c;
     i2c->event = (i2c_master_event_t)0;
@@ -474,6 +499,12 @@ static uint32_t i2c_transfer_unlocked(i2c_t *i2c, uint32_t slave, i2c_segment_t 
         bool started = false;
         fsp_err_t err = i2c_transfer_segment(i2c, data, segments[i].length, segments[i].read, restart, &started);
         if (err != FSP_SUCCESS) {
+            if (segments[i].length != 0U) {
+                printf("I2C: slave=0x%02lX segment=%lu/%lu %s len=%lu err=%lu\r\n",
+                       (unsigned long)slave, (unsigned long)(i + 1U),
+                       (unsigned long)count, segments[i].read ? "read" : "write",
+                       (unsigned long)segments[i].length, (unsigned long)err);
+            }
             if (continuing && !started && err != FSP_ERR_TIMEOUT) {
                 fsp_err_t abort_err = i2c->instance->p_api->abort(i2c->instance->p_ctrl);
                 if (abort_err != FSP_SUCCESS) {
@@ -545,11 +576,19 @@ uint32_t IIC_ReadRegSCCB(i2c_t *i2c, uint32_t slave, uint16_t reg,
     /* SCCB needs STOP between phases, but the shared bus stays locked. */
     i2c_segment_t segment = {.data = address, .length = address_bytes, .read = false};
     err = i2c_transfer_unlocked(i2c, slave, &segment, 1U, true);
+    if (err != FSP_SUCCESS) {
+        printf("SCCB: slave=0x%02lX reg=0x%04X address phase err=%lu\r\n",
+               (unsigned long)slave, (unsigned int)reg, (unsigned long)err);
+    }
     if (err == FSP_SUCCESS) {
         segment.data = value;
         segment.length = 1U;
         segment.read = true;
         err = i2c_transfer_unlocked(i2c, slave, &segment, 1U, true);
+        if (err != FSP_SUCCESS) {
+            printf("SCCB: slave=0x%02lX reg=0x%04X data phase err=%lu\r\n",
+                   (unsigned long)slave, (unsigned int)reg, (unsigned long)err);
+        }
     }
     if (err != FSP_SUCCESS && !shared && i2c != NULL && i2c->opened) {
         uint32_t active_slave = 0U;
@@ -622,5 +661,10 @@ uint32_t IIC_WriteReg(i2c_t *i2c, uint32_t slave, uint16_t reg_addr, uint8_t add
         tx_data[addr_width + 1U] = (uint8_t)val;
     }
 
-    return IIC_Write(i2c, slave, tx_data, (uint8_t)(addr_width + val_width));
+    err = IIC_Write(i2c, slave, tx_data, (uint8_t)(addr_width + val_width));
+    if (err != FSP_SUCCESS) {
+        printf("I2C: slave=0x%02lX reg=0x%04X write failed err=%lu\r\n",
+               (unsigned long)slave, (unsigned int)reg_addr, (unsigned long)err);
+    }
+    return err;
 }

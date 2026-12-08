@@ -5,7 +5,9 @@
 #include "hal_data.h"
 #include "i2c.h"
 #include "sci.h"
+#include "pin.h"
 #include "lcd_board.h"
+#include "lcd/lcd_st7796u.h"
 #include "portable.h"
 #include "utils/log.h"
 
@@ -24,11 +26,16 @@ static void *s_st7796u_mipi_fb_allocation;
 static uint8_t *s_st7796u_mipi_framebuffer;
 static display_cfg_t s_st7796u_mipi_glcdc_cfg;
 static display_instance_t s_st7796u_mipi_glcdc;
+static glcdc_extended_cfg_t s_st7796u_mipi_glcdc_extend;
+static mipi_phy_cfg_t s_st7796u_dsi_phy_cfg;
+static mipi_phy_instance_t s_st7796u_dsi_phy;
+static mipi_dsi_cfg_t s_st7796u_dsi_cfg;
+static mipi_dsi_instance_t s_st7796u_dsi;
 
 static LCD_ConfigType s_st7796u_mipi_cfg = {
     .model = LCD_MODEL_ST7796U,
     .peri_1 = &s_st7796u_mipi_glcdc,
-    .peri_2 = &g_mipi_dsi_st7796u,
+    .peri_2 = &s_st7796u_dsi,
     .peri_model_1 = LCD_PERI_GLCDC,
     .peri_model_2 = LCD_PERI_MIPI,
 };
@@ -65,7 +72,19 @@ static void ST7796U_MipiFreeFramebuffer(void)
 
 static void ST7796U_MipiPrepareGlcdcCfg(void)
 {
+    /* CSI and DSI share the hardware, not the PHY mode configuration. */
+    s_st7796u_dsi_phy = *g_mipi_dsi_st7796u.p_cfg->p_mipi_phy_instance;
+    s_st7796u_dsi_phy_cfg = *s_st7796u_dsi_phy.p_cfg;
+    s_st7796u_dsi_phy_cfg.dsi_mode = true;
+    s_st7796u_dsi_phy.p_cfg = &s_st7796u_dsi_phy_cfg;
+    s_st7796u_dsi = g_mipi_dsi_st7796u;
+    s_st7796u_dsi_cfg = *g_mipi_dsi_st7796u.p_cfg;
+    s_st7796u_dsi_cfg.p_mipi_phy_instance = &s_st7796u_dsi_phy;
+    s_st7796u_dsi.p_cfg = &s_st7796u_dsi_cfg;
     s_st7796u_mipi_glcdc_cfg = g_lcdc_st7796u_mipi_cfg;
+    s_st7796u_mipi_glcdc_extend = *(const glcdc_extended_cfg_t *)s_st7796u_mipi_glcdc_cfg.p_extend;
+    s_st7796u_mipi_glcdc_extend.phy_layer = &s_st7796u_dsi;
+    s_st7796u_mipi_glcdc_cfg.p_extend = &s_st7796u_mipi_glcdc_extend;
     s_st7796u_mipi_glcdc_cfg.input[0].p_base = (uint32_t *)s_st7796u_mipi_framebuffer;
     s_st7796u_mipi_glcdc.p_ctrl = g_lcdc_st7796u_mipi.p_ctrl;
     s_st7796u_mipi_glcdc.p_cfg = &s_st7796u_mipi_glcdc_cfg;
@@ -74,6 +93,27 @@ static void ST7796U_MipiPrepareGlcdcCfg(void)
 #endif
 
 #if LCD_EN_ST7796U && LCD_EN_PERI_SCI_SPI
+static bool s_st7796u_spi_owned;
+static bool s_st7796u_spi_initialized;
+/* Match lcd_st7796u.c: backlight, reset, DCX, SCK, MOSI and CS. */
+static const bsp_io_port_pin_t s_st7796u_spi_pins[] = {
+    BSP_IO_PORT_00_PIN_12, BSP_IO_PORT_00_PIN_13, BSP_IO_PORT_07_PIN_15,
+    BSP_IO_PORT_05_PIN_14, BSP_IO_PORT_07_PIN_14, BSP_IO_PORT_05_PIN_15,
+};
+
+static uint32_t ST7796U_SpiRelease(bool wait)
+{
+    uint32_t err = LCD_ST7796U_SpiDeinit(&s_lcd_st7796u, wait);
+    if (err != FSP_SUCCESS) return err;
+    for (size_t n = 0; n < sizeof(s_st7796u_spi_pins) / sizeof(s_st7796u_spi_pins[0]); ++n) {
+        (void)machine_pin_give(s_st7796u_spi_pins[n]);
+    }
+    machine_sci_give(4U, MACHINE_SCI_OWNER_SPI);
+    s_st7796u_spi_initialized = false;
+    s_st7796u_spi_owned = false;
+    return FSP_SUCCESS;
+}
+
 static uint32_t LCD_SpiWrite(const void *data, uint32_t len)
 {
     return g_sci_spi4.p_api->write(g_sci_spi4.p_ctrl, (const uint8_t *)data, len, SPI_BIT_WIDTH_8_BITS);
@@ -196,8 +236,12 @@ static void TFP410_PrepareGlcdcCfg(void)
     s_tfp410_glcdc_cfg.input[0].vsize = 720U;
     s_tfp410_glcdc_cfg.input[0].hstride = 1280U;
     s_tfp410_glcdc_cfg.input[0].format = DISPLAY_IN_FORMAT_16BITS_RGB565;
-    s_tfp410_glcdc_cfg.underflow_1_ipl = BSP_IRQ_DISABLED;
-    s_tfp410_glcdc_cfg.underflow_1_irq = FSP_INVALID_VECTOR;
+    /* Keep the generated GR1 underflow IRQ for HDMI as well. Otherwise
+     * the diagnostic counter remains zero even when SDRAM reads stall. */
+#if defined(VECTOR_NUMBER_GLCDC_UNDERFLOW_1)
+    s_tfp410_glcdc_cfg.underflow_1_ipl = 13U;
+    s_tfp410_glcdc_cfg.underflow_1_irq = VECTOR_NUMBER_GLCDC_UNDERFLOW_1;
+#endif
     s_tfp410_glcdc_cfg.input[1].p_base = NULL;
 
     s_tfp410_glcdc_cfg.output.htiming.total_cyc = 1440U;
@@ -263,6 +307,9 @@ LCD_DeviceType *LCD_BoardInitialize(LCD_BoardMode mode)
 
     case LCD_STARTUP_ST7796U_MIPI:
 #if LCD_EN_ST7796U && LCD_EN_PERI_GLCDC && LCD_EN_PERI_MIPI
+#if LCD_EN_PERI_SCI_SPI
+        if (s_st7796u_spi_owned) return NULL;
+#endif
         if (s_st7796u_mipi_initialized) {
             return &s_lcd_st7796u;
         }
@@ -285,10 +332,30 @@ LCD_DeviceType *LCD_BoardInitialize(LCD_BoardMode mode)
 
     case LCD_STARTUP_ST7796U_SPI:
 #if LCD_EN_ST7796U && LCD_EN_PERI_SCI_SPI
+#if LCD_EN_PERI_GLCDC && LCD_EN_PERI_MIPI
+        if (s_st7796u_mipi_initialized) return NULL;
+#endif
+        if (s_st7796u_spi_initialized) return &s_lcd_st7796u;
+        if (s_st7796u_spi_owned && ST7796U_SpiRelease(false) != FSP_SUCCESS) return NULL;
         if (!machine_sci_take(4U, MACHINE_SCI_OWNER_SPI)) {
             LOG_E(TAG, "SCI4 is busy");
             return NULL;
         }
+        if (((sci_b_spi_instance_ctrl_t *)g_sci_spi4.p_ctrl)->open) {
+            machine_sci_give(4U, MACHINE_SCI_OWNER_SPI);
+            return NULL;
+        }
+        size_t n = 0;
+        for (; n < sizeof(s_st7796u_spi_pins) / sizeof(s_st7796u_spi_pins[0]); ++n) {
+            if (!machine_pin_take(s_st7796u_spi_pins[n])) break;
+        }
+        if (n != sizeof(s_st7796u_spi_pins) / sizeof(s_st7796u_spi_pins[0])) {
+            while (n != 0U) (void)machine_pin_give(s_st7796u_spi_pins[--n]);
+            machine_sci_give(4U, MACHINE_SCI_OWNER_SPI);
+            LOG_E(TAG, "ST7796U SPI pin is busy");
+            return NULL;
+        }
+        s_st7796u_spi_owned = true;
         lcd = &s_lcd_st7796u;
         cfg = &s_st7796u_spi_cfg;
         break;
@@ -305,6 +372,12 @@ LCD_DeviceType *LCD_BoardInitialize(LCD_BoardMode mode)
     err = LCD_Initialize(lcd, cfg);
     if (err != FSP_SUCCESS) {
         LOG_E(TAG, "LCD initialization failed (mode %lu): 0x%08lX", (unsigned long)mode, (unsigned long)err);
+#if LCD_EN_ST7796U && LCD_EN_PERI_SCI_SPI
+        if (mode == LCD_STARTUP_ST7796U_SPI) {
+            uint32_t cleanup = ST7796U_SpiRelease(false);
+            if (cleanup != FSP_SUCCESS) LOG_E(TAG, "ST7796U SPI cleanup failed: %lu", (unsigned long)cleanup);
+        }
+#endif
 #if LCD_EN_ST7796U && LCD_EN_PERI_GLCDC && LCD_EN_PERI_MIPI
         if (mode == LCD_STARTUP_ST7796U_MIPI) {
             (void)LCD_BoardDeinitialize(&s_lcd_st7796u);
@@ -337,11 +410,19 @@ LCD_DeviceType *LCD_BoardInitialize(LCD_BoardMode mode)
         s_tfp410_initialized = true;
     }
 #endif
+#if LCD_EN_ST7796U && LCD_EN_PERI_SCI_SPI
+    if (mode == LCD_STARTUP_ST7796U_SPI) s_st7796u_spi_initialized = true;
+#endif
     return lcd;
 }
 
 uint32_t LCD_BoardDeinitialize(LCD_DeviceType *lcd)
 {
+#if LCD_EN_ST7796U && LCD_EN_PERI_SCI_SPI
+    if (lcd == &s_lcd_st7796u && s_st7796u_spi_owned) {
+        return ST7796U_SpiRelease(true);
+    }
+#endif
 #if LCD_EN_ST7796U && LCD_EN_PERI_GLCDC && LCD_EN_PERI_MIPI
     if (lcd == &s_lcd_st7796u && s_st7796u_mipi_framebuffer != NULL) {
         glcdc_instance_ctrl_t *glcdc_ctrl = (glcdc_instance_ctrl_t *)s_st7796u_mipi_glcdc.p_ctrl;

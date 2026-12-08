@@ -8,6 +8,9 @@
 #include <stdio.h>
 #include "camera_board.h"
 #include "lcd_board.h"
+#include "i2c.h"
+#include "FreeRTOS.h"
+#include "task.h"
 
 #include "r_gpt.h"
 
@@ -191,6 +194,476 @@ static const timer_instance_t s_camera_xclk = {
     .p_cfg = &s_camera_xclk_cfg,
     .p_api = &g_timer_on_gpt,
 };
+
+#if CAMERA_EN_MIPI
+static uint32_t testMipiLaneSample(const char *phase)
+{
+    uint32_t pm_or = 0U, pm_and = UINT32_MAX, rx_or = 0U, dl0_or = 0U, dl1_or = 0U;
+    uint32_t vc0_or = 0U, mist_or = 0U;
+    uint32_t vc_seen[16] = {0};
+    const volatile uint32_t *vc_base = &R_MIPI_CSI->VCST0;
+    uint32_t gs_or = 0U;
+    for (unsigned i = 0; i < 200U; ++i) {
+        uint32_t pm = R_MIPI_CSI->PMST;
+        pm_or |= pm;
+        pm_and &= pm;
+        rx_or |= R_MIPI_CSI->RXST;
+        dl0_or |= R_MIPI_CSI->DLST0;
+        dl1_or |= R_MIPI_CSI->DLST1;
+        vc0_or |= R_MIPI_CSI->VCST0;
+        mist_or |= R_MIPI_CSI->MIST;
+        gs_or |= R_MIPI_CSI->GSST;
+        /* All virtual channel status registers are spaced 0x10 bytes apart. */
+        for (unsigned v = 0; v < 16U; ++v) vc_seen[v] |= vc_base[4U * v];
+        vTaskDelay(1);
+    }
+    printf("MIPI_LP: %s PM_OR=%08lX PM_AND=%08lX CLSS=%u DLSS=%u RX_OR=%08lX DL0_OR=%08lX DL1_OR=%08lX\r\n",
+           phase, (unsigned long)pm_or, (unsigned long)pm_and,
+           (unsigned)((pm_or >> 14) & 1U), (unsigned)((pm_or >> 16) & 3U),
+           (unsigned long)rx_or, (unsigned long)dl0_or, (unsigned long)dl1_or);
+    printf("MIPI_RX: %s VC0_OR=%08lX MIST_OR=%08lX RACT=%u RACTDET=%u FRM0=%u\r\n",
+           phase, (unsigned long)vc0_or, (unsigned long)mist_or,
+           (unsigned)((rx_or & R_MIPI_CSI_RXST_RACT_Msk) != 0U),
+           (unsigned)((rx_or & R_MIPI_CSI_RXST_RACTDET_Msk) != 0U),
+           (unsigned)((rx_or & R_MIPI_CSI_RXST_FRM0_Msk) != 0U));
+    uint32_t vc_mask = 0U;
+    for (unsigned v = 0; v < 16U; ++v) {
+        if (vc_seen[v]) {
+            vc_mask |= 1UL << v;
+            printf("MIPI_VC_ALL: vc=%u status=%08lX\r\n", v, (unsigned long)vc_seen[v]);
+        }
+    }
+    printf("MIPI_VC_ALL: mask=%04lX frame_bits=%04lX GSST_OR=%08lX\r\n",
+           (unsigned long)vc_mask, (unsigned long)(rx_or & 0xFFFFU), (unsigned long)gs_or);
+    return rx_or;
+}
+
+/* Read only, after CSI Open and before Close: no PHY timing overrides. */
+static void testMipiRegisterDump(const char *phase)
+{
+    printf("MIPI_SYS: %s MSTPCRC=%08lX CSI_STOP=%u MCG=%08lX PCLKA=%lu SCKDIVCR=%08lX OPCCR=%02X\r\n",
+           phase, (unsigned long)R_MSTP->MSTPCRC,
+           (unsigned)((R_MSTP->MSTPCRC >> 17U) & 1U),
+           (unsigned long)R_MIPI_CSI->MCG,
+           (unsigned long)R_FSP_SystemClockHzGet(FSP_PRIV_CLOCK_PCLKA),
+           (unsigned long)R_SYSTEM->SCKDIVCR, (unsigned)R_SYSTEM->OPCCR);
+    printf("MIPI_PHY: %s MODE=%08lX OCR=%08lX SFR=%08lX PWRCR=%08lX REFCR=%08lX EN=%u POWER=%u\r\n",
+           phase, (unsigned long)R_MIPI_PHY->DPHYMDC,
+           (unsigned long)R_MIPI_PHY->DPHYOCR, (unsigned long)R_MIPI_PHY->DPHYSFR,
+           (unsigned long)R_MIPI_PHY->DPHYPWRCR, (unsigned long)R_MIPI_PHY->DPHYREFCR,
+           (unsigned)R_MIPI_PHY->DPHYOCR_b.DPHYEN,
+           (unsigned)R_MIPI_PHY->DPHYSFR_b.PWRSF);
+    printf("MIPI_PHY_TIM: TIM1=%08lX TIM2=%08lX TIM3=%08lX TIM4=%08lX TIM5=%08lX TIM6=%08lX\r\n",
+           (unsigned long)R_MIPI_PHY->DPHYTIM1, (unsigned long)R_MIPI_PHY->DPHYTIM2,
+           (unsigned long)R_MIPI_PHY->DPHYTIM3, (unsigned long)R_MIPI_PHY->DPHYTIM4,
+           (unsigned long)R_MIPI_PHY->DPHYTIM5, (unsigned long)R_MIPI_PHY->DPHYTIM6);
+    printf("MIPI_CSI_CFG: MCT0=%08lX MCT2=%08lX MCT3=%08lX DTEL=%08lX DTEH=%08lX RTST=%08lX\r\n",
+           (unsigned long)R_MIPI_CSI->MCT0, (unsigned long)R_MIPI_CSI->MCT2,
+           (unsigned long)R_MIPI_CSI->MCT3, (unsigned long)R_MIPI_CSI->DTEL,
+           (unsigned long)R_MIPI_CSI->DTEH, (unsigned long)R_MIPI_CSI->RTST);
+    printf("MIPI_CSI_IRQ: RXIE=%08lX DLIE0=%08lX DLIE1=%08lX VCIE0=%08lX PMIE=%08lX GSIE=%08lX\r\n",
+           (unsigned long)R_MIPI_CSI->RXIE, (unsigned long)R_MIPI_CSI->DLIE0,
+           (unsigned long)R_MIPI_CSI->DLIE1, (unsigned long)R_MIPI_CSI->VCIE0,
+           (unsigned long)R_MIPI_CSI->PMIE, (unsigned long)R_MIPI_CSI->GSIE);
+}
+
+static uint32_t testMipiWriteVerify(i2c_t *bus, uint16_t reg, uint8_t value)
+{
+    uint8_t actual = 0U;
+    uint32_t err = IIC_WriteReg(bus, OV5640_IIC_ADDR, reg, 2U, value, 1U);
+    if (err == FSP_SUCCESS) err = IIC_ReadRegSCCB(bus, OV5640_IIC_ADDR, reg, 2U, &actual);
+    if (err == FSP_SUCCESS && actual != value) err = FSP_ERR_INVALID_DATA;
+    printf("MIPI_TX: reg=%04X request=%02X actual=%02X err=%lu\r\n",
+           (unsigned)reg, (unsigned)value, (unsigned)actual, (unsigned long)err);
+    return err;
+}
+
+/* Read the live TX pipeline after stream-on, not only the writes before it. */
+static void testMipiSensorReadback(i2c_t *bus, const char *phase)
+{
+    static const uint16_t regs[] = {
+        0x3003U, 0x3007U, 0x3008U, 0x300EU, 0x3019U, 0x4202U,
+        0x4800U, 0x4801U, 0x4805U, 0x480AU, 0x4814U, 0x4837U,
+        0x4300U, 0x501FU, 0x56A1U, 0x3500U, 0x3501U, 0x3502U,
+        0x350AU, 0x350BU,
+    };
+    uint8_t v[sizeof(regs) / sizeof(regs[0])] = {0};
+    uint32_t fail = 0U;
+    for (unsigned i = 0; i < sizeof(regs) / sizeof(regs[0]); ++i) {
+        if (IIC_ReadRegSCCB(bus, OV5640_IIC_ADDR, regs[i], 2U, &v[i]) != FSP_SUCCESS) fail |= 1UL << i;
+    }
+    printf("MIPI_LIVE: %s RST03=%02X CLK03=%02X SYS=%02X IO=%02X PAD=%02X GATE=%02X CTRL=%02X ECC=%02X LANE=%02X ORDER=%02X VC=%02X PERIOD=%02X FMT=%02X ISP=%02X fail=%05lX\r\n",
+           phase, (unsigned)v[0], (unsigned)v[1], (unsigned)v[2], (unsigned)v[3],
+           (unsigned)v[4], (unsigned)v[5], (unsigned)v[6], (unsigned)v[7],
+           (unsigned)v[8], (unsigned)v[9], (unsigned)v[10], (unsigned)v[11],
+           (unsigned)v[12], (unsigned)v[13], (unsigned long)fail);
+    printf("MIPI_LIVE: %s avg=%u exp=%lu gain=%u\r\n", phase, (unsigned)v[14],
+           (unsigned long)(((uint32_t)(v[15] & 0x0FU) << 16) | ((uint32_t)v[16] << 8) | v[17]),
+           (unsigned)(((uint32_t)(v[18] & 3U) << 8) | v[19]));
+}
+
+/* Alternate clock/output profile, based on Linux OV5640 clock-tree rules.
+ * CameraInit already performs a hardware and software reset and loads the
+ * common sensor/ISP table. Keep its crop, format and board pin configuration.
+ * 24 MHz XCLK / 3 * 96 = 768 MHz PLL1; /2 SYS /2 MIPI = 192 MHz link.
+ * Dual lane YUV422 sample period from the Linux formula: 2e9 / 96e6 ~= 20.
+ * Diagnostic only: never apply this profile to the normal DVP driver. */
+static __attribute__((unused)) uint32_t testMipiReferenceProfile(i2c_t *bus)
+{
+    static const struct { uint16_t reg; uint8_t value; } profile[] = {
+        {0x4202U, 0x0FU}, {0x3008U, 0x42U},
+        {0x300EU, 0x44U}, {0x4800U, 0x24U}, {0x3019U, 0x70U},
+        {0x3034U, 0x18U}, {0x3037U, 0x13U}, {0x3036U, 0x60U},
+        {0x3035U, 0x22U}, {0x3108U, 0x01U}, {0x4837U, 0x14U},
+        {0x3708U, 0x64U}, {0x4407U, 0x04U}, {0x440EU, 0x00U},
+        {0x460BU, 0x35U}, {0x460CU, 0x22U}, {0x3824U, 0x02U},
+        {0x3008U, 0x02U},
+    };
+    printf("MIPI_REF: CPKCOR 24MHz XCLK, PLL=768MHz, target link=192MHz, 2 lanes YUV422\r\n");
+    for (unsigned i = 0; i < sizeof(profile) / sizeof(profile[0]); ++i) {
+        uint32_t err = testMipiWriteVerify(bus, profile[i].reg, profile[i].value);
+        if (err != FSP_SUCCESS) {
+            printf("MIPI_REF: failed at reg=%04X err=%lu\r\n", (unsigned)profile[i].reg, (unsigned long)err);
+            return err;
+        }
+    }
+    vTaskDelay(pdMS_TO_TICKS(100U));
+    printf("MIPI_REF: profile loaded, frame gate remains closed\r\n");
+    return FSP_SUCCESS;
+}
+
+/* Retain optional bring-up diagnostics without unused-function warnings. */
+static __attribute__((unused)) void testMipiTxSleep(i2c_t *bus)
+{
+    static const uint16_t saved_regs[] = {0x3019U, 0x3008U, 0x4202U, 0x4800U};
+    uint8_t saved[4] = {0};
+    uint32_t err = FSP_SUCCESS;
+    for (unsigned i = 0; i < 4U; ++i) {
+        err = IIC_ReadRegSCCB(bus, OV5640_IIC_ADDR, saved_regs[i], 2U, &saved[i]);
+        if (err != FSP_SUCCESS) {
+            printf("MIPI_TX: initial read failed reg=%04X err=%lu\r\n", (unsigned)saved_regs[i], (unsigned long)err);
+            return;
+        }
+    }
+    printf("MIPI_TX: original PAD=%02X SYS=%02X GATE=%02X CTRL=%02X\r\n",
+           (unsigned)saved[0], (unsigned)saved[1], (unsigned)saved[2], (unsigned)saved[3]);
+    /* Keep low-nibble pad/debug bits unchanged. Compare sleep levels and latch bypass. */
+    static const uint8_t pads[] = {0x70U, 0x00U, 0x10U, 0x20U, 0x40U, 0x70U, 0xF0U};
+    static const char *const phases[] = {"sleep all LP11", "sleep all LP00", "sleep CLK LP11", "sleep lane1 LP11", "sleep lane2 LP11", "sleep LP11 repeat", "sleep LP11 bypass"};
+    err = testMipiWriteVerify(bus, 0x4202U, 0x0FU);
+    if (err == FSP_SUCCESS) err = testMipiWriteVerify(bus, 0x4800U, 0x24U);
+    for (unsigned i = 0; i < sizeof(pads) && err == FSP_SUCCESS; ++i) {
+        err = testMipiWriteVerify(bus, 0x3008U, (uint8_t)(saved[1] & ~0x40U));
+        if (err == FSP_SUCCESS) err = testMipiWriteVerify(bus, 0x3019U, (uint8_t)(pads[i] | (saved[0] & 0x0FU)));
+        if (err == FSP_SUCCESS) err = testMipiWriteVerify(bus, 0x3008U, (uint8_t)(saved[1] | 0x40U));
+        if (err == FSP_SUCCESS) {
+            vTaskDelay(pdMS_TO_TICKS(50U));
+            testMipiLaneSample(phases[i]);
+        }
+    }
+    /* Compare streaming with and without bypass, with all other settings equal. */
+    for (unsigned i = 0; i < 2U && err == FSP_SUCCESS; ++i) {
+        err = testMipiWriteVerify(bus, 0x4202U, 0x0FU);
+        if (err == FSP_SUCCESS) err = testMipiWriteVerify(bus, 0x3008U, (uint8_t)(saved[1] & ~0x40U));
+        if (err == FSP_SUCCESS) err = testMipiWriteVerify(bus, 0x3019U, (uint8_t)((i ? 0xF0U : 0x70U) | (saved[0] & 0x0FU)));
+        if (err == FSP_SUCCESS) err = testMipiWriteVerify(bus, 0x4800U, saved[3]);
+        vTaskDelay(pdMS_TO_TICKS(50U));
+        if (err == FSP_SUCCESS) err = testMipiWriteVerify(bus, 0x4202U, 0x00U);
+        if (err == FSP_SUCCESS) testMipiLaneSample(i ? "stream PAD F0" : "stream PAD 70");
+    }
+    /* Restore even after a failed phase; reset cleanup remains the caller's job. */
+    uint32_t restore = 0U;
+    if (testMipiWriteVerify(bus, 0x4202U, 0x0FU) != FSP_SUCCESS) restore |= 1U;
+    if (testMipiWriteVerify(bus, 0x3008U, saved[1]) != FSP_SUCCESS) restore |= 2U;
+    if (testMipiWriteVerify(bus, 0x3019U, saved[0]) != FSP_SUCCESS) restore |= 4U;
+    if (testMipiWriteVerify(bus, 0x4800U, saved[3]) != FSP_SUCCESS) restore |= 8U;
+    if (testMipiWriteVerify(bus, 0x4202U, saved[2]) != FSP_SUCCESS) restore |= 16U;
+    printf("MIPI_TX: end err=%lu restore_fail=%02lX\r\n", (unsigned long)err, (unsigned long)restore);
+}
+
+static __attribute__((unused)) void testMipiLaneTransitions(i2c_t *bus)
+{
+    uint8_t old_ctrl = 0U, old_gate = 0U;
+    uint32_t err = IIC_ReadRegSCCB(bus, OV5640_IIC_ADDR, 0x4800U, 2U, &old_ctrl);
+    if (err == FSP_SUCCESS) {
+        err = IIC_ReadRegSCCB(bus, OV5640_IIC_ADDR, 0x4202U, 2U, &old_gate);
+    }
+    if (err != FSP_SUCCESS) {
+        printf("MIPI_LP: initial read failed=%lu\r\n", (unsigned long)err);
+        return;
+    }
+    testMipiLaneSample("baseline stream");
+    err = IIC_WriteReg(bus, OV5640_IIC_ADDR, 0x4202U, 2U, 0x0FU, 1U);
+    static const uint8_t modes[] = {0x24U, 0x20U, 0x24U};
+    static const char *const names[] = {"LP11", "LP00", "LP11 repeat"};
+    for (unsigned i = 0; i < sizeof(modes) && err == FSP_SUCCESS; ++i) {
+        err = IIC_WriteReg(bus, OV5640_IIC_ADDR, 0x4800U, 2U, modes[i], 1U);
+        uint8_t actual = 0U, gate = 0U;
+        if (err == FSP_SUCCESS) err = IIC_ReadRegSCCB(bus, OV5640_IIC_ADDR, 0x4800U, 2U, &actual);
+        if (err == FSP_SUCCESS) err = IIC_ReadRegSCCB(bus, OV5640_IIC_ADDR, 0x4202U, 2U, &gate);
+        printf("MIPI_LP: request=%02X actual=%02X gate=%02X err=%lu\r\n",
+               (unsigned)modes[i], (unsigned)actual, (unsigned)gate, (unsigned long)err);
+        if (err == FSP_SUCCESS && actual == modes[i] && gate == 0x0FU) {
+            testMipiLaneSample(names[i]);
+        } else if (err == FSP_SUCCESS) {
+            err = FSP_ERR_INVALID_DATA;
+        }
+    }
+    uint32_t restore1 = IIC_WriteReg(bus, OV5640_IIC_ADDR, 0x4800U, 2U, old_ctrl, 1U);
+    uint32_t restore2 = IIC_WriteReg(bus, OV5640_IIC_ADDR, 0x4202U, 2U, old_gate, 1U);
+    printf("MIPI_LP: end err=%lu restore_ctrl=%lu restore_gate=%lu\r\n",
+           (unsigned long)err, (unsigned long)restore1, (unsigned long)restore2);
+    if (restore1 == FSP_SUCCESS && restore2 == FSP_SUCCESS) {
+        testMipiLaneSample("restored stream");
+    }
+}
+#endif
+
+#ifndef CAMERA_MIPI_CSI_ONLY_TEST
+#define CAMERA_MIPI_CSI_ONLY_TEST 0
+#endif
+
+void TestCameraMIPIOriginal(void)
+{
+#if CAMERA_EN_MIPI
+    static Camera camera;
+    i2c_t *bus = NULL;
+    printf("MIPI_C_TEST: begin, generated VIN buffers, 1024x600, default PLL\r\n");
+    uint32_t err = OV5640_HoldReset(CAMERA_INTERFACE_DVP);
+    if (err == FSP_SUCCESS) {
+        err = IIC_BoardAcquire(&bus);
+    }
+    if (err != FSP_SUCCESS) {
+        printf("MIPI_C_TEST: setup error=%lu\r\n", (unsigned long)err);
+        return;
+    }
+    CameraConfig config = {
+        .i2c = bus, .model = CAMERA_MODEL_OV5640,
+        .interface = CAMERA_INTERFACE_MIPI_CSI,
+        .length = 1024U, .width = 600U,
+        .peripheral_inst = &g_vin_ov5640,
+    };
+    err = CameraInit(&camera, &config);
+    printf("MIPI_C_TEST: CameraInit=%lu\r\n", (unsigned long)err);
+#if CAMERA_MIPI_CSI_ONLY_TEST
+    if (err == FSP_SUCCESS) {
+        const vin_extended_cfg_t *vin = (const vin_extended_cfg_t *)g_vin_ov5640.p_cfg->p_extend;
+        const mipi_csi_instance_t *csi = vin->p_mipi_csi_instance;
+        static mipi_csi_cfg_t cfg;
+        static mipi_phy_timing_t timing;
+        static mipi_phy_cfg_t phy_cfg;
+        static mipi_phy_instance_t phy;
+        const mipi_phy_instance_t *base_phy = csi->p_cfg->p_mipi_phy_instance;
+        /* Receiver settle sweep was already negative. Use original timings
+         * for every group; isolate IRQ fix, original TX and protocol options. */
+        static const char *const scan[] = {
+            "reference TX / generated CSI",
+            "original TX / generated CSI",
+            "reference TX / expanded documented data types",
+            "reference TX / expanded types / alternate ECC",
+        };
+        unsigned attempted = 0U;
+        unsigned activity_groups = 0U;
+        const uint32_t activity_mask = R_MIPI_CSI_RXST_RACT_Msk |
+            R_MIPI_CSI_RXST_RACTDET_Msk | 0xFFFFU;
+        for (unsigned group = 0U; group < sizeof(scan) / sizeof(scan[0]); ++group) {
+        if (group != 0U) {
+            err = CameraInit(&camera, &config);
+            if (err != FSP_SUCCESS) {
+                printf("PHY_SCAN: group=%u sensor reinit error=%lu\r\n", group, (unsigned long)err);
+                break;
+            }
+        }
+        cfg = *csi->p_cfg;
+        timing = *base_phy->p_cfg->p_timing;
+        phy_cfg = *base_phy->p_cfg;
+        phy = *base_phy; /* Same physical controller, no duplicate ownership. */
+        phy_cfg.p_timing = &timing;
+        phy_cfg.dsi_mode = false;
+        phy.p_cfg = &phy_cfg;
+        cfg.p_mipi_phy_instance = &phy;
+        printf("MIPI_AUDIT: group=%u %s\r\n", group, scan[group]);
+        uint32_t rx_seen = 0U;
+        printf("MIPI_AUDIT: generated IRQ RX=%d DL=%d VC=%d PM=%d GST=%d\r\n",
+               (int)cfg.interrupt_cfg.receive_cfg.irq, (int)cfg.interrupt_cfg.data_lane_cfg.irq,
+               (int)cfg.interrupt_cfg.virtual_channel_cfg.irq, (int)cfg.interrupt_cfg.power_management_cfg.irq,
+               (int)cfg.interrupt_cfg.short_packet_cfg.irq);
+        /* Pure polling: no NVIC vector or ISR context shall be configured.
+         * Requires optional IRQ guards in r_mipi_csi.c. */
+        cfg.interrupt_cfg.receive_cfg.irq = FSP_INVALID_VECTOR;
+        cfg.interrupt_cfg.data_lane_cfg.irq = FSP_INVALID_VECTOR;
+        cfg.interrupt_cfg.virtual_channel_cfg.irq = FSP_INVALID_VECTOR;
+        cfg.interrupt_cfg.power_management_cfg.irq = FSP_INVALID_VECTOR;
+        cfg.interrupt_cfg.short_packet_cfg.irq = FSP_INVALID_VECTOR;
+        cfg.interrupt_cfg.receive_cfg.ipl = BSP_IRQ_DISABLED;
+        cfg.interrupt_cfg.data_lane_cfg.ipl = BSP_IRQ_DISABLED;
+        cfg.interrupt_cfg.virtual_channel_cfg.ipl = BSP_IRQ_DISABLED;
+        cfg.interrupt_cfg.power_management_cfg.ipl = BSP_IRQ_DISABLED;
+        cfg.interrupt_cfg.short_packet_cfg.ipl = BSP_IRQ_DISABLED;
+        if (group >= 2U) {
+            cfg.option_data.data_type_enable |=
+                MIPI_CSI_RX_DATA_ENABLE_EOT |
+                MIPI_CSI_RX_DATA_ENABLE_YUV422_10_BIT |
+                MIPI_CSI_RX_DATA_ENABLE_RGB888 | MIPI_CSI_RX_DATA_ENABLE_RAW8;
+        }
+        if (group == 3U) cfg.ctrl_data.control_0_bits.ecc_check_24_bits = 0U;
+        /* Poll hardware directly, without interrupt handlers clearing events. */
+        cfg.interrupt_cfg.receive_enable_mask = 0U;
+        cfg.interrupt_cfg.data_lane_enable_mask[0] = 0U;
+        cfg.interrupt_cfg.data_lane_enable_mask[1] = 0U;
+        memset(cfg.interrupt_cfg.virtual_channel_enable_mask, 0, sizeof(cfg.interrupt_cfg.virtual_channel_enable_mask));
+        cfg.interrupt_cfg.power_management_enable_mask = 0U;
+        cfg.interrupt_cfg.short_packet_enable_mask = 0U;
+        if (group == 1U) {
+            err = testMipiWriteVerify(bus, 0x4202U, 0x0FU);
+            if (err == FSP_SUCCESS) err = testMipiWriteVerify(bus, 0x4800U, 0x24U);
+            if (err == FSP_SUCCESS) err = testMipiWriteVerify(bus, 0x300EU, 0x44U);
+            if (err == FSP_SUCCESS) err = testMipiWriteVerify(bus, 0x3008U, 0x02U);
+        } else {
+            err = testMipiReferenceProfile(bus);
+        }
+        printf("CSI_ONLY: sensor idle preparation=%lu\r\n", (unsigned long)err);
+        vTaskDelay(pdMS_TO_TICKS(50U));
+        if (err == FSP_SUCCESS) err = csi->p_api->open(csi->p_ctrl, &cfg);
+        printf("CSI_ONLY: open=%lu\r\n", (unsigned long)err);
+        if (err == FSP_SUCCESS) {
+            ++attempted;
+            vTaskDelay(pdMS_TO_TICKS(50U));
+            testMipiRegisterDump("after open");
+            testMipiLaneSample("PHY enabled before RXEN");
+            err = csi->p_api->start(csi->p_ctrl);
+            printf("CSI_ONLY: start=%lu MCT0=%08lX MCT3=%08lX PHYMODE=%08lX\r\n",
+                   (unsigned long)err, (unsigned long)R_MIPI_CSI->MCT0,
+                   (unsigned long)R_MIPI_CSI->MCT3, (unsigned long)R_MIPI_PHY->DPHYMDC);
+            if (err == FSP_SUCCESS) {
+                testMipiRegisterDump("after start");
+                testMipiLaneSample("RXEN before frame output");
+                /* Discard the pre-stream receive-detect latch before measuring. */
+                R_MIPI_CSI->RXSC = R_MIPI_CSI_RXSC_RACTDETC_Msk;
+                err = testMipiWriteVerify(bus, 0x300EU, 0x45U);
+                if (err == FSP_SUCCESS) err = testMipiWriteVerify(bus, 0x4800U, 0x24U);
+                if (err == FSP_SUCCESS) err = testMipiWriteVerify(bus, 0x4202U, 0x00U);
+                printf("CSI_ONLY: sensor stream=%lu\r\n", (unsigned long)err);
+                if (err == FSP_SUCCESS) {
+                    testMipiSensorReadback(bus, "stream start");
+                    rx_seen = testMipiLaneSample("reference gated clock stream");
+                    err = testMipiWriteVerify(bus, 0x4800U, 0x04U);
+                    if (err == FSP_SUCCESS) {
+                        rx_seen |= testMipiLaneSample("reference continuous clock stream");
+                    }
+                    for (unsigned i = 0; i < 3U; ++i) {
+                        rx_seen |= testMipiLaneSample("CSI_ONLY stream");
+                        printf("CSI_ONLY: VC0=%08lX RTST=%08lX\r\n",
+                               (unsigned long)R_MIPI_CSI->VCST0, (unsigned long)R_MIPI_CSI->RTST);
+                    }
+                    testMipiRegisterDump("after stream");
+                    testMipiSensorReadback(bus, "stream end");
+                    /* RX activity is evidence of reception, not proof of a valid image.
+                     * Error flags and LP stop states alone do not constitute success. */
+                    bool received = (rx_seen & activity_mask) != 0U;
+                    printf("CSI_ONLY: rx_seen=%08lX activity=%u (not frame validation)\r\n",
+                           (unsigned long)rx_seen, (unsigned)received);
+                    if (received) ++activity_groups;
+                }
+            }
+            (void)IIC_WriteReg(bus, OV5640_IIC_ADDR, 0x4202U, 2U, 0x0FU, 1U);
+            (void)OV5640_HoldReset(CAMERA_INTERFACE_MIPI_CSI);
+            vTaskDelay(pdMS_TO_TICKS(100U));
+            uint32_t stop_err = FSP_SUCCESS;
+            if (R_MIPI_CSI->MCT3_b.RXEN) {
+                stop_err = csi->p_api->stop(csi->p_ctrl);
+                printf("CSI_ONLY: stop=%lu\r\n", (unsigned long)stop_err);
+            }
+            uint32_t close_err = csi->p_api->close(csi->p_ctrl);
+            printf("CSI_ONLY: close=%lu\r\n", (unsigned long)close_err);
+            if (err == FSP_SUCCESS) err = stop_err;
+            if (err == FSP_SUCCESS) err = close_err;
+        }
+        printf("MIPI_AUDIT: result group=%u rx_seen=%08lX activity=%u err=%lu\r\n",
+               group, (unsigned long)rx_seen, (unsigned)((rx_seen & activity_mask) != 0U), (unsigned long)err);
+        /* No traffic is a valid measurement; API/cleanup errors abort scan. */
+        if (err != FSP_SUCCESS) break;
+        }
+        printf("MIPI_AUDIT: summary attempted=%u activity_groups=%u err=%lu\r\n",
+               attempted, activity_groups, (unsigned long)err);
+        if (err == FSP_SUCCESS && activity_groups == 0U) err = FSP_ERR_TIMEOUT;
+    }
+    (void)OV5640_HoldReset(CAMERA_INTERFACE_MIPI_CSI);
+    printf("CSI_ONLY: end result=%lu bus_release=%lu\r\n", (unsigned long)err, (unsigned long)IIC_BoardRelease(bus));
+    return;
+#endif
+    if (err == FSP_SUCCESS) {
+        /* Exercise the production initializer, not a separate test table. */
+        err = CameraStartCapture(&camera, NULL);
+        printf("MIPI_C_TEST: CameraStartCapture=%lu\r\n", (unsigned long)err);
+        if (err == FSP_SUCCESS) {
+            /* No sleep/PLL/Lane experiments while trying actual VIN capture. */
+            uint32_t frames = 0U;
+            for (unsigned i = 0; i < 5U; ++i) {
+                vTaskDelay(pdMS_TO_TICKS(1000U));
+                uint32_t count_err = CameraGetCaptureCnt(&camera, &frames);
+                printf("CPK_REF: t=%us frames=%lu count_err=%lu RXST=%08lX VC0=%08lX\r\n",
+                       i + 1U, (unsigned long)frames, (unsigned long)count_err,
+                       (unsigned long)R_MIPI_CSI->RXST, (unsigned long)R_MIPI_CSI->VCST0);
+            }
+            testMipiRegisterDump("CPK reference VIN");
+            testMipiSensorReadback(bus, "CPK reference VIN");
+            printf("CPK_REF: %s frames=%lu\r\n", frames ? "PASS" : "FAIL", (unsigned long)frames);
+            if (!frames) err = FSP_ERR_TIMEOUT;
+#if 0
+            /* Observe the sensor's own ISP, independently of CSI/VIN.
+             * Read only: do not change AE, PLL, lane or output settings. */
+            static const uint16_t regs[] = {
+                0x56A1U, 0x3500U, 0x3501U, 0x3502U,
+                0x350AU, 0x350BU, 0x3F0CU, 0x3F0DU, 0x3503U,
+            };
+            printf("MIPI_ISP: 0-5s uncovered, 5-10s cover lens, 10-15s uncover, 15-20s cover lens\r\n");
+            TickType_t sample_tick = xTaskGetTickCount();
+            for (unsigned i = 0; i < 40U; ++i) {
+                if ((i % 10U) == 0U) {
+                    printf("MIPI_ISP: %s lens now\r\n", ((i / 10U) & 1U) ? "COVER" : "UNCOVER");
+                }
+                vTaskDelayUntil(&sample_tick, pdMS_TO_TICKS(500U));
+                uint8_t values[sizeof(regs) / sizeof(regs[0])] = {0};
+                uint32_t failed = 0U;
+                for (unsigned j = 0; j < sizeof(regs) / sizeof(regs[0]); ++j) {
+                    if (IIC_ReadRegSCCB(bus, OV5640_IIC_ADDR, regs[j], 2U, &values[j]) != FSP_SUCCESS) {
+                        failed |= 1UL << j;
+                    }
+                }
+                uint32_t frames = 0;
+                uint32_t count_err = CameraGetCaptureCnt(&camera, &frames);
+                uint32_t exposure_raw = ((uint32_t)(values[1] & 0x0FU) << 16) |
+                    ((uint32_t)values[2] << 8) | values[3];
+                uint32_t gain_raw = ((uint32_t)(values[4] & 0x03U) << 8) | values[5];
+                printf("MIPI_ISP: t=%ums avg=%u exp_raw=%lu gain_raw=%lu ISP0C=%02X ISP0D=%02X AE3503=%02X read_fail=%03lX frames=%lu count_err=%lu RXST=%08lX VC0=%08lX PMST=%08lX DL0=%08lX DL1=%08lX\r\n",
+                       (i + 1U) * 500U, (unsigned)values[0],
+                       (unsigned long)exposure_raw, (unsigned long)gain_raw,
+                       (unsigned)values[6], (unsigned)values[7], (unsigned)values[8],
+                       (unsigned long)failed, (unsigned long)frames, (unsigned long)count_err,
+                       (unsigned long)R_MIPI_CSI->RXST, (unsigned long)R_MIPI_CSI->VCST0,
+                       (unsigned long)R_MIPI_CSI->PMST, (unsigned long)R_MIPI_CSI->DLST0,
+                       (unsigned long)R_MIPI_CSI->DLST1);
+            }
+            OV5640_MIPIDiagnostics status;
+            (void)OV5640_GetMIPIDiagnostics(&status);
+#endif
+        }
+    }
+    if (g_vin_ov5640.p_ctrl != NULL && ((vin_instance_ctrl_t *)g_vin_ov5640.p_ctrl)->open) {
+        uint32_t stop = CameraStopCapture(&camera);
+        printf("MIPI_C_TEST: stop=%lu\r\n", (unsigned long)stop);
+        if (stop != FSP_SUCCESS) {
+            printf("MIPI_C_TEST: cleanup failed; reset before camera use\r\n");
+            return;
+        }
+    }
+    (void)OV5640_HoldReset(CAMERA_INTERFACE_MIPI_CSI);
+    uint32_t release = IIC_BoardRelease(bus);
+    printf("MIPI_C_TEST: end result=%lu bus_release=%lu\r\n",
+           (unsigned long)err, (unsigned long)release);
+#endif
+}
 
 void TestCameraStartup(void)
 {

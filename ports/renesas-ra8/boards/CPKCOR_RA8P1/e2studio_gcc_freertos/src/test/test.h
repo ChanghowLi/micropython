@@ -42,6 +42,7 @@ uint32_t TestAudio(void);
 
 #if TEST_EN_CAMERA
 void TestCameraStartup(void);
+void TestCameraMIPIOriginal(void);
 uint32_t TestCamera(void *camera);
 /* Available with TEST_CAMERA_EN_SINGLE_CAPTURE (enabled by default). */
 uint32_t TestCameraDisplay(void *camera, void *lcd);
