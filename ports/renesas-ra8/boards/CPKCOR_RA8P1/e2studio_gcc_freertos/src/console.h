@@ -56,6 +56,9 @@
 /* UART instance and callback, it should be the same as FSP Configuration */
 #define CONSOLE_CFG_UART_INSTANCE	g_uart9
 #define CONSOLE_CFG_UART_CALLBACK	UART9_Callback
+
+/* Shared polling TX path for MicroPython and C stdio. */
+void CONSOLE_UART_PutChar(uint8_t ch);
 #endif
 
 /* ==================================== USB Specific Config  ==================================== */

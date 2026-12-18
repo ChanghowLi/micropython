@@ -13,6 +13,7 @@
 #include "py/mphal.h"
 #include "py/runtime.h"
 #include "py/stream.h"
+#include "shared/runtime/pyexec.h"
 #include "shared/timeutils/timeutils.h"
 
 #define TAG __FUNCTION__
@@ -117,6 +118,24 @@ uintptr_t mp_hal_stdio_poll(uintptr_t poll_flags)
     return ret;
 }
 
+// The VCOM bridge has no TX backpressure. Keep a burst budget across
+// fragmented writes (including cooked output) at the full UART baud rate.
+#define RA8_RAW_REPL_BURST_BYTES (64U)
+#define RA8_RAW_REPL_GAP_US (1000U)
+
+static void repl_write_byte(uint8_t ch)
+{
+    static uint32_t burst_bytes;
+    if (pyexec_mode_kind == PYEXEC_MODE_RAW_REPL && __get_IPSR() == 0) {
+        if (burst_bytes == RA8_RAW_REPL_BURST_BYTES) {
+            burst_bytes = 0;
+            mp_hal_delay_us(RA8_RAW_REPL_GAP_US);
+        }
+        ++burst_bytes;
+    }
+    CONSOLE_UART_PutChar(ch);
+}
+
 /**
  * @brief   部分 MicroPython 的源代码使用这个函数来输出
  * @param   str 要发送的字符串
@@ -125,11 +144,8 @@ uintptr_t mp_hal_stdio_poll(uintptr_t poll_flags)
  */
 mp_uint_t mp_hal_stdout_tx_strn(const char *str, mp_uint_t len)
 {
-    sci_b_uart_instance_ctrl_t *ctrl = (sci_b_uart_instance_ctrl_t *)CONSOLE_CFG_UART_INSTANCE.p_ctrl;
-
     for (mp_uint_t i = 0; i < len; i++) {
-        ctrl->p_reg->TDR_BY = (uint8_t)str[i];
-        while ((ctrl->p_reg->CSR & R_SCI_B0_CSR_TDRE_Msk) == 0) {}
+        repl_write_byte((uint8_t)str[i]);
     }
 
     return len;
@@ -141,11 +157,8 @@ mp_uint_t mp_hal_stdout_tx_strn(const char *str, mp_uint_t len)
  */
 void mp_hal_stdout_tx_str(const char *str) 
 {
-    sci_b_uart_instance_ctrl_t *ctrl = (sci_b_uart_instance_ctrl_t *)CONSOLE_CFG_UART_INSTANCE.p_ctrl;
-
     for (uint32_t i = 0; str[i]; i++) {
-        ctrl->p_reg->TDR_BY = (uint8_t)str[i];
-        while ((ctrl->p_reg->CSR & R_SCI_B0_CSR_TDRE_Msk) == 0) {}
+        repl_write_byte((uint8_t)str[i]);
     }
 }
 

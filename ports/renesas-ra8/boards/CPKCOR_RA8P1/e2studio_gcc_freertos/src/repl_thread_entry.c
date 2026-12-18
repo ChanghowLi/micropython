@@ -17,6 +17,7 @@
 #include "utils/log.h"
 
 #include "py/builtin.h"
+#include "py/bc.h"
 #include "py/compile.h"
 #include "py/mphal.h"
 #include "py/runtime.h"
@@ -333,6 +334,54 @@ void gc_collect(void)
     gc_collect_end();
 }
 #endif
+
+/*
+ * Conservative GC scans every word of the active C stack, including unused
+ * compiler stack-frame slots.  Initialise the space for a new VM frame
+ * before that frame becomes active.  A stale heap address in an unused slot
+ * must not be confused with an intentionally retained Python object.
+ *
+ * The current GCC -O2 VM frame is 136 bytes.  Clear 256 bytes to cover it
+ * with headroom, only on the FreeRTOS thread's PSP and only when at least
+ * 512 bytes remain above PSPLIM (including interrupt/context headroom).
+ * Reserve the space by moving SP before touching it, so asynchronous
+ * exception stacking cannot overlap the stores.  Restore SP before the
+ * tail branch; r0/r1 (arguments), LR and all callee-saved registers survive.
+ * No live stack words are cleared and the GC root scan is unchanged.
+ */
+#define RA8_VM_STACK_CLEAR_BYTES 256
+#define RA8_VM_STACK_MIN_FREE_BYTES 512
+
+__attribute__((naked, noinline))
+mp_vm_return_kind_t mp_execute_bytecode(
+    mp_code_state_t *code_state __attribute__((unused)),
+    mp_obj_t inject_exc __attribute__((unused)))
+{
+    __asm volatile (
+        "mrs r2, ipsr\n"
+        "cmp r2, #0\n"
+        "bne 2f\n"
+        "mrs r2, control\n"
+        "tst r2, #2\n"
+        "beq 2f\n"
+        "mrs r2, psplim\n"
+        "cbz r2, 2f\n"
+        "sub.w r3, sp, #" MP_STRINGIFY(RA8_VM_STACK_MIN_FREE_BYTES) "\n"
+        "cmp r3, r2\n"
+        "blo 2f\n"
+        "mov r12, sp\n"
+        "sub sp, #" MP_STRINGIFY(RA8_VM_STACK_CLEAR_BYTES) "\n"
+        "mov r2, sp\n"
+        "movs r3, #0\n"
+        "1:\n"
+        "str r3, [r2], #4\n"
+        "cmp r2, r12\n"
+        "blo 1b\n"
+        "add sp, #" MP_STRINGIFY(RA8_VM_STACK_CLEAR_BYTES) "\n"
+        "2:\n"
+        "b.w ra8_mp_execute_bytecode\n"
+    );
+}
 
 static int load_auto_exec_script(void)
 {

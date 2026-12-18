@@ -185,9 +185,7 @@ int fputc(int ch, FILE *f)
 #if CONSOLE_CFG_USE_RTT
     SEGGER_RTT_PutChar(CONSOLE_CFG_RTT_INDEX, ch);
 #elif CONSOLE_CFG_USE_UART
-    sci_b_uart_instance_ctrl_t *ctrl = (sci_b_uart_instance_ctrl_t *)CONSOLE_CFG_UART_INSTANCE.p_ctrl;
-    ctrl->p_reg->TDR_BY = (uint8_t)ch;
-    while ((ctrl->p_reg->CSR & R_SCI_B0_CSR_TDRE_Msk) == 0) {}
+    CONSOLE_UART_PutChar((uint8_t)ch);
 #elif CONSOLE_CFG_USE_USB
     /* TODO Wait implementation */
 #elif CONSOLE_CFG_USE_RPMSG
@@ -237,9 +235,7 @@ static int __fputc(char ch, FILE *f)
 #if CONSOLE_CFG_USE_RTT
     SEGGER_RTT_PutChar(CONSOLE_CFG_RTT_INDEX, ch);
 #elif CONSOLE_CFG_USE_UART
-    sci_b_uart_instance_ctrl_t *ctrl = (sci_b_uart_instance_ctrl_t *)CONSOLE_CFG_UART_INSTANCE.p_ctrl;
-    ctrl->p_reg->TDR_BY = ch;
-    while ((ctrl->p_reg->CSR & R_SCI_B0_CSR_TDRE_Msk) == 0) {}
+    CONSOLE_UART_PutChar((uint8_t)ch);
 #elif CONSOLE_CFG_USE_USB
     /* TODO Wait implementation */
 #elif CONSOLE_CFG_USE_RPMSG && (I_AM_PRINTER == 0)
@@ -329,19 +325,14 @@ int puts(const char *str)
 #if CONSOLE_CFG_USE_RTT
     SEGGER_RTT_Write(CONSOLE_CFG_RTT_INDEX, pBuffer, (unsigned)size);
 #elif CONSOLE_CFG_USE_UART
-    sci_b_uart_instance_ctrl_t *ctrl = (sci_b_uart_instance_ctrl_t *)CONSOLE_CFG_UART_INSTANCE.p_ctrl;
     for (uint32_t i = 0; str[i]; i++) {
-    	if (str[i] == '\n') {
-    		ctrl->p_reg->TDR_BY = '\r';
-    		while ((ctrl->p_reg->CSR & R_SCI_B0_CSR_TDRE_Msk) == 0) {}
-    	}
-    	ctrl->p_reg->TDR_BY = (uint8_t)str[i];
-    	while ((ctrl->p_reg->CSR & R_SCI_B0_CSR_TDRE_Msk) == 0) {}
+        if (str[i] == '\n') {
+            CONSOLE_UART_PutChar('\r');
+        }
+        CONSOLE_UART_PutChar((uint8_t)str[i]);
     }
-    ctrl->p_reg->TDR_BY = '\r';
-    while ((ctrl->p_reg->CSR & R_SCI_B0_CSR_TDRE_Msk) == 0) {}
-    ctrl->p_reg->TDR_BY = '\n';
-    while ((ctrl->p_reg->CSR & R_SCI_B0_CSR_TDRE_Msk) == 0) {}
+    CONSOLE_UART_PutChar('\r');
+    CONSOLE_UART_PutChar('\n');
 #elif CONSOLE_CFG_USE_USB
     /* TODO Wait implementation */
 #elif CONSOLE_CFG_USE_RPMSG
@@ -455,14 +446,11 @@ int _write(int fd, char *pBuffer, int size)
 #if CONSOLE_CFG_USE_RTT
     SEGGER_RTT_Write(CONSOLE_CFG_RTT_INDEX, pBuffer, (unsigned)size);
 #elif CONSOLE_CFG_USE_UART
-    sci_b_uart_instance_ctrl_t *ctrl = (sci_b_uart_instance_ctrl_t *)CONSOLE_CFG_UART_INSTANCE.p_ctrl;
     for (int i = 0; i < size; i++) {
-    	if (pBuffer[i] == '\n') {
-			ctrl->p_reg->TDR_BY = '\r';
-			while ((ctrl->p_reg->CSR & R_SCI_B0_CSR_TDRE_Msk) == 0) {}
-		}
-		ctrl->p_reg->TDR_BY = (uint8_t)pBuffer[i];
-		while ((ctrl->p_reg->CSR & R_SCI_B0_CSR_TDRE_Msk) == 0) {}
+        if (pBuffer[i] == '\n') {
+            CONSOLE_UART_PutChar('\r');
+        }
+        CONSOLE_UART_PutChar((uint8_t)pBuffer[i]);
     }
 #elif CONSOLE_CFG_USE_USB
     /* TODO Wait implementation */
@@ -503,6 +491,31 @@ void CONSOLE_Init(void)
 }
 
 #elif CONSOLE_CFG_USE_UART
+
+void CONSOLE_UART_PutChar(uint8_t ch)
+{
+    sci_b_uart_instance_ctrl_t *ctrl = (sci_b_uart_instance_ctrl_t *)CONSOLE_CFG_UART_INSTANCE.p_ctrl;
+
+    for (;;) {
+        /* Wait with interrupts enabled whenever the caller permits it. */
+        while ((ctrl->p_reg->CSR & R_SCI_B0_CSR_TDRE_Msk) == 0) {}
+
+        /* A task or ISR can transmit between the initial check and write.
+         * Protect only the recheck and TDR write, not the polling loop. */
+        uint32_t primask = __get_PRIMASK();
+        __disable_irq();
+        if ((ctrl->p_reg->CSR & R_SCI_B0_CSR_TDRE_Msk) != 0) {
+            ctrl->p_reg->TDR_BY = ch;
+            __DSB();
+            __set_PRIMASK(primask);
+            break;
+        }
+        __set_PRIMASK(primask);
+    }
+    /* Preserve the previous console contract: wait until TDR is ready
+     * for the next byte, not until the final stop bit (TEND). */
+    while ((ctrl->p_reg->CSR & R_SCI_B0_CSR_TDRE_Msk) == 0) {}
+}
 
 static uint8_t s_rx_buf[CONSOLE_CFG_RX_BUF_SIZE] __attribute__((section(CONSOLE_RX_BUF_SECTION)));
 static volatile uint32_t s_head_index;

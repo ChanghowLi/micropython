@@ -60,3 +60,7 @@
 #endif
 
 #define MICROPY_PY_THREAD           0
+
+/* Keep the normal public VM entry point in the port.  Initialise the
+ * inactive stack space for new VM frames before entering the core VM. */
+#define MICROPY_WRAP_MP_EXECUTE_BYTECODE(f) ra8_##f
